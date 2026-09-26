@@ -70,6 +70,15 @@ struct Prepared {
     source: Vec<WordScore>,
 }
 
+/// Result of evaluating one layout pair over a message.
+struct PairEval {
+    delta: f64,
+    dict_hits: usize,
+    best_hit_len: usize,
+    real_hits: usize,
+    all_real: bool,
+}
+
 impl Prepared {
     /// Whether the active layout of `pair` can type the entire message —
     /// such hypotheses explain every word without assuming the user
@@ -195,9 +204,7 @@ impl Engine {
                 if prepared.fully_typeable_by(pair) != full_explanation {
                     continue;
                 }
-                let Some((delta, dict_hits, best_hit_len, real_hits, all_real)) =
-                    self.eval_pair(pair, &prepared, &mut memo, fuzzy)
-                else {
+                let Some(ev) = self.eval_pair(pair, &prepared, &mut memo, fuzzy) else {
                     continue;
                 };
                 // Two firing paths:
@@ -206,11 +213,11 @@ impl Engine {
                 //    word of the target language while the original was real
                 //    nowhere — real-word evidence outweighs the continuous
                 //    scores, so no threshold on Δ here.
-                let confident = delta > self.cfg.threshold_nats
-                    && (dict_hits >= self.cfg.min_dict_hits
-                        || best_hit_len >= self.cfg.single_hit_min_len);
-                let real_gain = real_hits as i64 - src_real as i64;
-                let categorical = all_real && real_gain >= 1;
+                let confident = ev.delta > self.cfg.threshold_nats
+                    && (ev.dict_hits >= self.cfg.min_dict_hits
+                        || ev.best_hit_len >= self.cfg.single_hit_min_len);
+                let real_gain = ev.real_hits as i64 - src_real as i64;
+                let categorical = ev.all_real && real_gain >= 1;
                 if !confident && !categorical {
                     continue;
                 }
@@ -219,7 +226,7 @@ impl Engine {
                 // is what separates competing hypotheses ("даун ебаный" from
                 // French gibberish).
                 let effective =
-                    delta - source_prior(pair.active) + REAL_WORD_BONUS * real_gain as f64;
+                    ev.delta - source_prior(pair.active) + REAL_WORD_BONUS * real_gain as f64;
                 if best.is_none_or(|(d, _)| effective > d) {
                     best = Some((effective, pair));
                 }
@@ -265,14 +272,12 @@ impl Engine {
                 if prepared.fully_typeable_by(pair) != full_explanation {
                     continue;
                 }
-                let Some((delta, _hits, _len, real_hits, _rlen)) =
-                    self.eval_pair(pair, &prepared, &mut memo, fuzzy)
-                else {
+                let Some(ev) = self.eval_pair(pair, &prepared, &mut memo, fuzzy) else {
                     continue;
                 };
-                let real_gain = real_hits as i64 - src_real as i64;
+                let real_gain = ev.real_hits as i64 - src_real as i64;
                 let effective =
-                    delta - source_prior(pair.active) + REAL_WORD_BONUS * real_gain as f64;
+                    ev.delta - source_prior(pair.active) + REAL_WORD_BONUS * real_gain as f64;
                 if best.is_none_or(|(d, _)| effective > d) {
                     best = Some((effective, pair));
                 }
@@ -324,19 +329,16 @@ impl Engine {
         })
     }
 
-    /// Evaluate one layout pair. Returns
-    /// `(delta, dict_hit_count, longest_hit_len, real_hit_count, all_real)`;
-    /// `None` if the pair does not remap any scoreable token. `all_real`
-    /// means every converted word is an exact real word of the target
-    /// language.
-    #[allow(clippy::type_complexity)]
+    /// Evaluate one layout pair; `None` if the pair does not remap any
+    /// scoreable token. `all_real` means every converted word is an exact
+    /// real word of the target language.
     fn eval_pair(
         &self,
         pair: &PairMap,
         prepared: &Prepared,
         memo: &mut HashMap<(usize, Lang, Lang), WordScore>,
         fuzzy: bool,
-    ) -> Option<(f64, usize, usize, usize, bool)> {
+    ) -> Option<PairEval> {
         let mut delta = 0.0f64;
         let mut dict_hits = 0usize;
         let mut best_hit_len = 0usize;
@@ -375,7 +377,13 @@ impl Engine {
             }
         }
         let all_real = converted_total > 0 && converted_real == converted_total;
-        changed_any.then_some((delta, dict_hits, best_hit_len, real_hits, all_real))
+        changed_any.then_some(PairEval {
+            delta,
+            dict_hits,
+            best_hit_len,
+            real_hits,
+            all_real,
+        })
     }
 
     /// Lowercase conversion of a token under `pair`; `None` if unchanged.
