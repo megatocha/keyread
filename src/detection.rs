@@ -31,6 +31,9 @@ pub struct DetectionConfig {
     pub threshold_nats: f64,
     /// Messages shorter than this many chars are never analyzed.
     pub min_message_chars: usize,
+    /// Messages longer than this many chars are never analyzed: layout slips
+    /// are short chat messages, while long pasted texts are intentional.
+    pub max_message_chars: usize,
     /// Minimum ratio of alphabetic chars among non-space characters.
     pub min_letter_ratio: f64,
     /// Minimum number of dictionary hits among converted words.
@@ -45,6 +48,7 @@ impl Default for DetectionConfig {
         Self {
             threshold_nats: 1.0,
             min_message_chars: 3,
+            max_message_chars: 1000,
             min_letter_ratio: 0.5,
             min_dict_hits: 2,
             single_hit_min_len: 4,
@@ -503,6 +507,9 @@ impl Engine {
     /// Cheap prefilter to drop messages that cannot be layout slips.
     fn prefilter(&self, text: &str) -> bool {
         let text = text.trim();
+        if text.chars().count() > self.cfg.max_message_chars {
+            return false; // long pastes are intentional content, not slips
+        }
         if text.starts_with('/') {
             return false; // commands
         }
@@ -963,6 +970,15 @@ mod tests {
         assert_eq!(detect("/start"), None);
         assert_eq!(detect("..."), None);
         assert_eq!(detect("ab"), None);
+    }
+
+    #[test]
+    fn overly_long_messages_are_skipped() {
+        // A wall of text is intentional content, not a layout slip — even if
+        // its beginning looks like one.
+        let long = "руддщ ".repeat(300);
+        assert_eq!(detect(long.trim()), None);
+        assert_eq!(detect("руддщ"), Some("hello".into()));
     }
 
     #[test]
