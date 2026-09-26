@@ -1,0 +1,173 @@
+//! Persistent per-chat settings (SQLite via sqlx, WAL mode).
+
+use std::path::Path;
+use std::str::FromStr;
+use std::time::Duration;
+
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::SqlitePool;
+
+use crate::layouts::Lang;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSettings {
+    pub enabled: bool,
+    /// Restricted correction targets; `None` = bot default.
+    pub langs: Option<Vec<Lang>>,
+    pub corrections: i64,
+}
+
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            langs: None,
+            corrections: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Storage {
+    pool: SqlitePool,
+}
+
+impl Storage {
+    pub async fn open(path: &Path) -> anyhow::Result<Self> {
+        if let Some(dir) = path.parent() {
+            if !dir.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(dir).await?;
+            }
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(5))
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await?;
+        sqlx::migrate!("./migrations").run(&pool).await?;
+        Ok(Self { pool })
+    }
+
+    pub async fn chat_settings(&self, chat_id: i64) -> anyhow::Result<ChatSettings> {
+        let row: Option<(i64, Option<String>, i64)> = sqlx::query_as(
+            "SELECT enabled, langs, corrections FROM chat_settings WHERE chat_id = ?",
+        )
+        .bind(chat_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((enabled, langs, corrections)) = row else {
+            return Ok(ChatSettings::default());
+        };
+        let langs = match langs {
+            None => None,
+            // An empty CSV is a valid "no target languages" state.
+            Some(raw) if raw.is_empty() => Some(Vec::new()),
+            Some(raw) => {
+                let parsed: Result<Vec<Lang>, _> = raw.split(',').map(Lang::from_str).collect();
+                Some(parsed?)
+            }
+        };
+        Ok(ChatSettings {
+            enabled: enabled != 0,
+            langs,
+            corrections,
+        })
+    }
+
+    pub async fn set_enabled(&self, chat_id: i64, enabled: bool) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO chat_settings (chat_id, enabled) VALUES (?, ?)
+             ON CONFLICT(chat_id) DO UPDATE SET enabled = excluded.enabled,
+             updated_at = datetime('now')",
+        )
+        .bind(chat_id)
+        .bind(enabled)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Store the per-chat language restriction; `None` lifts it.
+    pub async fn set_langs(&self, chat_id: i64, langs: Option<&[Lang]>) -> anyhow::Result<()> {
+        let raw = langs.map(|l| {
+            let mut codes: Vec<String> = l.iter().map(|x| x.code().to_string()).collect();
+            codes.sort();
+            codes.join(",")
+        });
+        sqlx::query(
+            "INSERT INTO chat_settings (chat_id, langs) VALUES (?, ?)
+             ON CONFLICT(chat_id) DO UPDATE SET langs = excluded.langs,
+             updated_at = datetime('now')",
+        )
+        .bind(chat_id)
+        .bind(raw)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn bump_corrections(&self, chat_id: i64) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO chat_settings (chat_id, corrections) VALUES (?, 1)
+             ON CONFLICT(chat_id) DO UPDATE SET corrections = corrections + 1",
+        )
+        .bind(chat_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Health probe for `/healthz`.
+    pub async fn ping(&self) -> bool {
+        sqlx::query("SELECT 1").execute(&self.pool).await.is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn tmp_storage() -> Storage {
+        let dir = std::env::temp_dir().join(format!(
+            "keyread-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        Storage::open(&dir.join("test.db")).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn defaults_and_toggles() {
+        let st = tmp_storage().await;
+        let id = 42;
+        assert_eq!(st.chat_settings(id).await.unwrap(), ChatSettings::default());
+
+        st.set_enabled(id, false).await.unwrap();
+        st.set_langs(id, Some(&[Lang::Ru, Lang::Uk])).await.unwrap();
+        let s = st.chat_settings(id).await.unwrap();
+        assert!(!s.enabled);
+        assert_eq!(s.langs, Some(vec![Lang::Ru, Lang::Uk]));
+
+        // An explicitly empty selection must round-trip (and must not be
+        // confused with the "no restriction" default).
+        st.set_langs(id, Some(&[])).await.unwrap();
+        assert_eq!(st.chat_settings(id).await.unwrap().langs, Some(vec![]));
+
+        st.set_langs(id, None).await.unwrap();
+        assert_eq!(st.chat_settings(id).await.unwrap().langs, None);
+
+        st.bump_corrections(id).await.unwrap();
+        st.bump_corrections(id).await.unwrap();
+        assert_eq!(st.chat_settings(id).await.unwrap().corrections, 2);
+
+        assert!(st.ping().await);
+    }
+}

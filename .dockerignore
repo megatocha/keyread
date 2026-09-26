@@ -1,0 +1,10 @@
+target/
+data/
+.env
+.git/
+.github/
+dictionaries/raw/
+debug_out.txt
+tmp_*
+*.md
+scripts/

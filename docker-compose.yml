@@ -1,0 +1,15 @@
+services:
+  keyread:
+    build: .
+    image: keyread:latest
+    container_name: keyread
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - keyread-data:/data
+    # Health/metrics endpoint. Remove if you do not expose it.
+    ports:
+      - "8080:8080"
+
+volumes:
+  keyread-data:

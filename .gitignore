@@ -1,0 +1,6 @@
+/target
+/data
+.env
+dictionaries/raw/
+debug_out.txt
+tmp_*

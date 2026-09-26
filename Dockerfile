@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+
+# ---- build stage: static musl binary ----
+FROM rust:1.98-alpine AS build
+WORKDIR /build
+
+# libsqlite3-sys compiles bundled SQLite from C sources.
+RUN apk add --no-cache musl-dev
+
+# Dependency layer: build with a stub main so dependency artifacts cache.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir src && echo "fn main() {}" > src/main.rs \
+    && cargo build --release --locked \
+    && rm -rf target/release/deps/keyread* target/release/keyread*
+
+# Application layer.
+COPY src src
+COPY dictionaries dictionaries
+COPY migrations migrations
+RUN touch src/main.rs \
+    && cargo build --release --locked \
+    && cp target/release/keyread /usr/local/bin/keyread
+
+# ---- runtime stage ----
+FROM alpine:3.22
+RUN apk add --no-cache ca-certificates \
+    && addgroup -S keyread \
+    && adduser -S -G keyread -h /data keyread
+
+COPY --from=build /usr/local/bin/keyread /usr/local/bin/keyread
+
+USER keyread
+ENV DB_PATH=/data/keyread.db \
+    HEALTH_PORT=8080 \
+    LOG_LEVEL=info
+VOLUME /data
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+
+ENTRYPOINT ["/usr/local/bin/keyread"]

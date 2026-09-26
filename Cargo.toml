@@ -1,0 +1,45 @@
+[package]
+name = "keyread"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Telegram bot that detects messages typed in the wrong keyboard layout and replies with the corrected text"
+license = "MIT"
+
+[[bin]]
+name = "keyread"
+path = "src/main.rs"
+
+[dependencies]
+teloxide = { version = "0.17", default-features = false, features = [
+    "rustls",
+    "ctrlc_handler",
+    "macros",
+    "throttle",
+] }
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "signal",
+    "time",
+    "sync",
+] }
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "sqlite",
+    "migrate",
+    "macros",
+] }
+axum = "0.8"
+serde_json = "1"
+symspell = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+dotenvy = "0.15"
+anyhow = "1"
+thiserror = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
