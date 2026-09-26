@@ -114,6 +114,25 @@ fn source_prior(active: Lang) -> f64 {
     SOURCE_PRIOR.iter().position(|l| *l == active).unwrap_or(0) as f64 * PRIOR_STEP
 }
 
+/// Effective target languages for a chat: the per-chat selection, clipped to
+/// the globally enabled set (a chat can never re-enable a language the
+/// operator turned off via `ENABLED_LANGS`).
+fn intersect_targets(targets: Option<&[Lang]>, default: &[Lang]) -> Vec<Lang> {
+    match targets {
+        None => default.to_vec(),
+        Some(list) => {
+            let mut out: Vec<Lang> = list
+                .iter()
+                .filter(|l| default.contains(l))
+                .copied()
+                .collect();
+            out.sort();
+            out.dedup();
+            out
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Token {
     /// Char offset of the first token char in the message.
@@ -187,7 +206,7 @@ impl Engine {
         // to the forced /l path (see analyze_forced).
         let fuzzy = false;
         let prepared = self.prepare(text, fuzzy)?;
-        let allowed: &[Lang] = targets.unwrap_or(&self.default_targets);
+        let allowed = intersect_targets(targets, &self.default_targets);
         let mut memo: HashMap<(usize, Lang, Lang), WordScore> = HashMap::new();
 
         // Hypotheses that can type the whole message take precedence: a
@@ -259,7 +278,7 @@ impl Engine {
     pub fn analyze_forced(&self, text: &str, targets: Option<&[Lang]>) -> Option<Correction> {
         let fuzzy = true;
         let prepared = self.prepare(text, fuzzy)?;
-        let allowed: &[Lang] = targets.unwrap_or(&self.default_targets);
+        let allowed = intersect_targets(targets, &self.default_targets);
         let mut memo: HashMap<(usize, Lang, Lang), WordScore> = HashMap::new();
 
         let src_real = prepared.source.iter().filter(|s| s.real).count();
@@ -630,6 +649,18 @@ mod tests {
 
     fn forced(text: &str) -> Option<String> {
         engine().analyze_forced(text, None).map(|c| c.text)
+    }
+
+    #[test]
+    fn intersect_targets_respects_defaults() {
+        let defaults = [Lang::Ru, Lang::Uk];
+        assert_eq!(intersect_targets(None, &defaults), vec![Lang::Ru, Lang::Uk]);
+        // A chat selection can only narrow the global set down.
+        assert_eq!(
+            intersect_targets(Some(&[Lang::Ru, Lang::En]), &defaults),
+            vec![Lang::Ru]
+        );
+        assert_eq!(intersect_targets(Some(&[]), &defaults), Vec::<Lang>::new());
     }
 
     // ---------- positives ----------

@@ -13,7 +13,7 @@ use teloxide::types::{
 };
 use tracing::warn;
 
-use crate::layouts::{Lang, ALL_LANGS};
+use crate::layouts::Lang;
 use crate::state::AppState;
 use crate::storage::ChatSettings;
 
@@ -32,16 +32,31 @@ fn lang_label(lang: Lang) -> &'static str {
     }
 }
 
-fn langs_label(settings: &ChatSettings) -> String {
+/// The languages the chat's selection actually resolves to, clipped to the
+/// globally enabled set.
+fn effective_langs(settings: &ChatSettings, enabled: &[Lang]) -> Vec<Lang> {
     match &settings.langs {
-        None => "все".into(),
-        Some(langs) if langs.is_empty() => "ничего".into(),
-        Some(langs) => langs
+        None => enabled.to_vec(),
+        Some(list) => list
             .iter()
-            .map(|l| l.code())
-            .collect::<Vec<_>>()
-            .join(", "),
+            .filter(|l| enabled.contains(l))
+            .copied()
+            .collect(),
     }
+}
+
+fn langs_label(effective: &[Lang], enabled: &[Lang]) -> String {
+    if effective.is_empty() {
+        return "ничего".into();
+    }
+    if effective.len() == enabled.len() {
+        return "все".into();
+    }
+    effective
+        .iter()
+        .map(|l| l.code())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn lang_selected(settings: &ChatSettings, lang: Lang) -> bool {
@@ -65,7 +80,7 @@ pub async fn send_menu(
         .chat_settings(chat_id.0)
         .await
         .unwrap_or_default();
-    let (text, markup) = root_view(&settings, uid);
+    let (text, markup) = root_view(&settings, &state.cfg.enabled_langs, uid);
     let mut request = bot
         .send_message(chat_id, text)
         .parse_mode(ParseMode::Html)
@@ -77,8 +92,14 @@ pub async fn send_menu(
     Ok(())
 }
 
-fn root_view(settings: &ChatSettings, uid: u64) -> (String, InlineKeyboardMarkup) {
+fn root_view(
+    settings: &ChatSettings,
+    enabled: &[Lang],
+    uid: u64,
+) -> (String, InlineKeyboardMarkup) {
     let on = settings.enabled;
+    let effective = effective_langs(settings, enabled);
+    let label = langs_label(&effective, enabled);
     let text = format!(
         "⚙️ <b>Настройки</b>\n\n\
          🔎 Исправление раскладки: {} <b>{}</b>\n\
@@ -89,7 +110,7 @@ fn root_view(settings: &ChatSettings, uid: u64) -> (String, InlineKeyboardMarkup
         } else {
             "Выключено"
         },
-        langs_label(settings),
+        label,
     );
     let markup = InlineKeyboardMarkup::new(vec![
         vec![InlineKeyboardButton::callback(
@@ -101,7 +122,7 @@ fn root_view(settings: &ChatSettings, uid: u64) -> (String, InlineKeyboardMarkup
             format!("s:onoff:{uid}"),
         )],
         vec![InlineKeyboardButton::callback(
-            format!("🎯 Языки: {}", langs_label(settings)),
+            format!("🎯 Языки: {label}"),
             format!("s:langs:{uid}"),
         )],
         vec![InlineKeyboardButton::callback(
@@ -112,21 +133,25 @@ fn root_view(settings: &ChatSettings, uid: u64) -> (String, InlineKeyboardMarkup
     (text, markup)
 }
 
-fn langs_view(settings: &ChatSettings, uid: u64) -> (String, InlineKeyboardMarkup) {
+fn langs_view(
+    settings: &ChatSettings,
+    enabled: &[Lang],
+    uid: u64,
+) -> (String, InlineKeyboardMarkup) {
     let text = "🎯 <b>Целевые языки</b>\n\
                 В какие языки переводить в этом чате.\n\
                 «Переключить всё» инвертирует выбор целиком."
         .to_string();
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
-    for lang in ALL_LANGS {
-        let mark = if lang_selected(settings, lang) {
+    for lang in enabled {
+        let mark = if lang_selected(settings, *lang) {
             "✅"
         } else {
             "▫️"
         };
         row.push(InlineKeyboardButton::callback(
-            format!("{mark} {}", lang_label(lang)),
+            format!("{mark} {}", lang_label(*lang)),
             format!("s:lang:{}:{uid}", lang.code()),
         ));
         if row.len() == 2 {
@@ -228,6 +253,7 @@ pub async fn settings_callback(
 
     let chat_id = message.chat.id;
     let menu_message_id = message.id;
+    let enabled_langs = state.cfg.enabled_langs.as_slice();
     let settings = state
         .storage
         .chat_settings(chat_id.0)
@@ -245,7 +271,7 @@ pub async fn settings_callback(
                 .chat_settings(chat_id.0)
                 .await
                 .unwrap_or_default();
-            let (text, markup) = root_view(&settings, uid);
+            let (text, markup) = root_view(&settings, enabled_langs, uid);
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
             bot.answer_callback_query(q.id.clone())
                 .text(format!(
@@ -260,18 +286,19 @@ pub async fn settings_callback(
         }
         MenuAction::OpenLangs | MenuAction::Root => {
             let (text, markup) = if action == MenuAction::Root {
-                root_view(&settings, uid)
+                root_view(&settings, enabled_langs, uid)
             } else {
-                langs_view(&settings, uid)
+                langs_view(&settings, enabled_langs, uid)
             };
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
         }
         MenuAction::ToggleLang(lang) => {
-            let (settings, toast) = match toggle_lang(&state, chat_id.0, &settings, lang).await {
-                Ok(result) => result,
-                Err(e) => return error_answer(&bot, &q, e).await,
-            };
-            let (text, markup) = langs_view(&settings, uid);
+            let (settings, toast) =
+                match toggle_lang(&state, chat_id.0, &settings, enabled_langs, lang).await {
+                    Ok(result) => result,
+                    Err(e) => return error_answer(&bot, &q, e).await,
+                };
+            let (text, markup) = langs_view(&settings, enabled_langs, uid);
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
             bot.answer_callback_query(q.id.clone()).text(toast).await?;
         }
@@ -281,8 +308,9 @@ pub async fn settings_callback(
             let new_langs = match &settings.langs {
                 None => Some(Vec::new()),
                 Some(list) => {
-                    let complement: Vec<Lang> = ALL_LANGS
-                        .into_iter()
+                    let complement: Vec<Lang> = enabled_langs
+                        .iter()
+                        .copied()
                         .filter(|l| !list.contains(l))
                         .collect();
                     if complement.is_empty() {
@@ -304,7 +332,7 @@ pub async fn settings_callback(
                 .chat_settings(chat_id.0)
                 .await
                 .unwrap_or_default();
-            let (text, markup) = langs_view(&settings, uid);
+            let (text, markup) = langs_view(&settings, enabled_langs, uid);
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
             bot.answer_callback_query(q.id.clone())
                 .text(match &settings.langs {
@@ -341,6 +369,7 @@ async fn toggle_lang(
     state: &AppState,
     chat_id: i64,
     settings: &ChatSettings,
+    enabled: &[Lang],
     lang: Lang,
 ) -> Result<(ChatSettings, String), anyhow::Error> {
     let code = lang.code();
@@ -349,8 +378,9 @@ async fn toggle_lang(
     let (new_langs, toast) = match &settings.langs {
         None => (
             Some(
-                ALL_LANGS
-                    .into_iter()
+                enabled
+                    .iter()
+                    .copied()
                     .filter(|l| *l != lang)
                     .collect::<Vec<_>>(),
             ),
@@ -367,7 +397,7 @@ async fn toggle_lang(
                 langs.push(lang);
                 langs.sort();
                 langs.dedup();
-                if langs.len() == ALL_LANGS.len() {
+                if langs.len() == enabled.len() {
                     (None, format!("🎯 {code}: добавлен — перевод во все"))
                 } else {
                     (Some(langs), format!("🎯 {code}: добавлен"))
