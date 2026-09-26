@@ -166,6 +166,21 @@ impl Token {
     }
 }
 
+/// Invisible formatting characters (zero-width spaces/joiners, directional
+/// marks, BOM) that travel with text pasted from messengers and break
+/// tokenization and layout mapping.
+fn is_invisible(c: char) -> bool {
+    matches!(c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0xFEFF)
+}
+
+fn strip_invisible(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().any(is_invisible) {
+        text.chars().filter(|c| !is_invisible(*c)).collect()
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 pub struct Engine {
     pairs: Vec<Arc<PairMap>>,
     scorers: HashMap<Lang, LanguageScorer>,
@@ -203,6 +218,7 @@ impl Engine {
     /// (per-chat setting); `None` uses the instance default.
     #[instrument(skip(self, text), fields(len = text.len()))]
     pub fn analyze(&self, text: &str, targets: Option<&[Lang]>) -> Option<Correction> {
+        let text = &*strip_invisible(text);
         if !self.prefilter(text) {
             return None;
         }
@@ -280,6 +296,7 @@ impl Engine {
     /// even the best hypothesis makes it *less* plausible (the text is
     /// already meaningful as typed).
     pub fn analyze_forced(&self, text: &str, targets: Option<&[Lang]>) -> Option<Correction> {
+        let text = &*strip_invisible(text);
         let fuzzy = true;
         let prepared = self.prepare(text, fuzzy)?;
         let allowed = intersect_targets(targets, &self.default_targets);
@@ -970,6 +987,16 @@ mod tests {
         assert_eq!(detect("/start"), None);
         assert_eq!(detect("..."), None);
         assert_eq!(detect("ab"), None);
+    }
+
+    #[test]
+    fn invisible_unicode_is_stripped() {
+        // Zero-width characters from pasted text must not break detection.
+        assert_eq!(detect("руд\u{200B}дщ"), Some("hello".into()));
+        assert_eq!(
+            detect("\u{200E}ns xt lfez/\u{200F}"),
+            Some("ты че даун?".into())
+        );
     }
 
     #[test]
