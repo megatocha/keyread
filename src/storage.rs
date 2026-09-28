@@ -17,6 +17,8 @@ pub struct ChatSettings {
     /// Wrong-layout messages are deleted and replaced with the translation.
     pub replace_messages: bool,
     pub corrections: i64,
+    /// When the last correction fired in this chat (SQLite `datetime`).
+    pub last_correction_at: Option<String>,
 }
 
 impl Default for ChatSettings {
@@ -26,6 +28,7 @@ impl Default for ChatSettings {
             langs: None,
             replace_messages: true,
             corrections: 0,
+            last_correction_at: None,
         }
     }
 }
@@ -58,14 +61,14 @@ impl Storage {
     }
 
     pub async fn chat_settings(&self, chat_id: i64) -> anyhow::Result<ChatSettings> {
-        let row: Option<(i64, Option<String>, i64, i64)> = sqlx::query_as(
-            "SELECT enabled, langs, corrections, replace_messages
+        let row: Option<(i64, Option<String>, i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT enabled, langs, corrections, replace_messages, last_correction_at
              FROM chat_settings WHERE chat_id = ?",
         )
         .bind(chat_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((enabled, langs, corrections, replace_messages)) = row else {
+        let Some((enabled, langs, corrections, replace_messages, last_correction_at)) = row else {
             return Ok(ChatSettings::default());
         };
         let langs = match langs {
@@ -82,7 +85,20 @@ impl Storage {
             langs,
             replace_messages: replace_messages != 0,
             corrections,
+            last_correction_at,
         })
+    }
+
+    /// Per-layout-pair correction counters of a chat, most frequent first.
+    pub async fn pair_stats(&self, chat_id: i64) -> anyhow::Result<Vec<(String, i64)>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT pair, count FROM chat_pair_stats WHERE chat_id = ?
+             ORDER BY count DESC, pair",
+        )
+        .bind(chat_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
     }
 
     pub async fn set_replace_messages(
@@ -158,14 +174,29 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn bump_corrections(&self, chat_id: i64) -> anyhow::Result<()> {
+    /// Count one correction in a chat: the total counter, the per-pair
+    /// breakdown and the last-correction timestamp.
+    pub async fn bump_corrections(&self, chat_id: i64, pair: &str) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
-            "INSERT INTO chat_settings (chat_id, corrections) VALUES (?, 1)
-             ON CONFLICT(chat_id) DO UPDATE SET corrections = corrections + 1",
+            "INSERT INTO chat_settings (chat_id, corrections, last_correction_at)
+             VALUES (?, 1, datetime('now'))
+             ON CONFLICT(chat_id) DO UPDATE SET
+             corrections = corrections + 1,
+             last_correction_at = datetime('now')",
         )
         .bind(chat_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        sqlx::query(
+            "INSERT INTO chat_pair_stats (chat_id, pair, count) VALUES (?, ?, 1)
+             ON CONFLICT(chat_id, pair) DO UPDATE SET count = count + 1",
+        )
+        .bind(chat_id)
+        .bind(pair)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -210,9 +241,20 @@ mod tests {
         st.set_langs(id, None).await.unwrap();
         assert_eq!(st.chat_settings(id).await.unwrap().langs, None);
 
-        st.bump_corrections(id).await.unwrap();
-        st.bump_corrections(id).await.unwrap();
-        assert_eq!(st.chat_settings(id).await.unwrap().corrections, 2);
+        st.bump_corrections(id, "en->ru").await.unwrap();
+        st.bump_corrections(id, "en->ru").await.unwrap();
+        st.bump_corrections(id, "ru->en").await.unwrap();
+        assert_eq!(st.chat_settings(id).await.unwrap().corrections, 3);
+        assert!(st
+            .chat_settings(id)
+            .await
+            .unwrap()
+            .last_correction_at
+            .is_some());
+        assert_eq!(
+            st.pair_stats(id).await.unwrap(),
+            vec![("en->ru".to_string(), 2), ("ru->en".to_string(), 1)]
+        );
 
         // Replacement mode is on by default and toggles per chat.
         assert!(st.chat_settings(id).await.unwrap().replace_messages);

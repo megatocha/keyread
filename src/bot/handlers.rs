@@ -29,8 +29,6 @@ pub enum Command {
     On,
     #[command(description = "выключить исправление в этом чате")]
     Off,
-    #[command(description = "статус этого чата")]
-    Status,
     #[command(description = "перевести вручную: /l nt,y или ответьте /l на сообщение")]
     L(String),
 }
@@ -67,32 +65,6 @@ pub async fn command(
                     }
                 }
             }
-        }
-        Command::Status => {
-            let text = match state.storage.chat_settings(chat_id.0).await {
-                Ok(s) => {
-                    let langs = match &s.langs {
-                        Some(l) => l.iter().map(|x| x.code()).collect::<Vec<_>>().join(", "),
-                        None => "Все (по умолчанию)".into(),
-                    };
-                    format!(
-                        "⚙️ Статус этого чата:\n— исправление: {}\n— замена сообщений: {}\n— целевые языки: {}\n— подсказок отправлено: {}\n\nИзменить настройки: /settings",
-                        if s.enabled { "Включено" } else { "Выключено" },
-                        if s.replace_messages {
-                            "Включена"
-                        } else {
-                            "Выключена"
-                        },
-                        langs,
-                        s.corrections
-                    )
-                }
-                Err(e) => {
-                    warn!(error = %e, "chat_settings failed");
-                    "⚠️ Не удалось прочитать настройки.".to_string()
-                }
-            };
-            Ok(text)
         }
         Command::L(args) => handle_l(&state, &msg, args.trim()).await,
     };
@@ -198,6 +170,7 @@ pub async fn message(bot: ThrottledBot, state: AppState, msg: Message) -> Respon
     );
 
     let reply = render_reply(&state.cfg.reply_template, &correction.text);
+    let pair = format!("{}->{}", correction.active, correction.lang);
 
     // Replacement mode: delete the wrong-layout message and post the
     // translation instead. Requires the bot to have delete rights, so it
@@ -221,10 +194,8 @@ pub async fn message(bot: ThrottledBot, state: AppState, msg: Message) -> Respon
                     .metrics
                     .corrections_sent
                     .fetch_add(1, Ordering::Relaxed);
-                state
-                    .metrics
-                    .note_correction_pair(&format!("{}->{}", correction.active, correction.lang));
-                if let Err(e) = state.storage.bump_corrections(msg.chat.id.0).await {
+                state.metrics.note_correction_pair(&pair);
+                if let Err(e) = state.storage.bump_corrections(msg.chat.id.0, &pair).await {
                     warn!(error = %e, "bump_corrections failed");
                 }
                 return Ok(());
@@ -252,10 +223,8 @@ pub async fn message(bot: ThrottledBot, state: AppState, msg: Message) -> Respon
                 .metrics
                 .corrections_sent
                 .fetch_add(1, Ordering::Relaxed);
-            state
-                .metrics
-                .note_correction_pair(&format!("{}->{}", correction.active, correction.lang));
-            if let Err(e) = state.storage.bump_corrections(msg.chat.id.0).await {
+            state.metrics.note_correction_pair(&pair);
+            if let Err(e) = state.storage.bump_corrections(msg.chat.id.0, &pair).await {
                 warn!(error = %e, "bump_corrections failed");
             }
         }
@@ -382,8 +351,7 @@ fn help_text() -> String {
      /l текст — перевести вручную; можно ответить /l на сообщение\n\
      /settings — настройки чата (кнопки, только для админов)\n\
      /on — включить в этом чате\n\
-     /off — выключить в этом чате\n\
-     /status — статус чата\n\n\
+     /off — выключить в этом чате\n\n\
      Ответы приходят обычным сообщением без уведомления. По умолчанию включена \
      замена: сообщение с неверной раскладкой удаляется, а бот публикует перевод.\
      \n\nВ группах мне нужно разрешение видеть все \

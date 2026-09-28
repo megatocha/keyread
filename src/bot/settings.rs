@@ -137,11 +137,53 @@ fn root_view(settings: &ChatSettings, enabled: &[Lang]) -> (String, InlineKeyboa
             format!("s:replace"),
         )],
         vec![InlineKeyboardButton::callback(
+            "📊 Статистика",
+            format!("s:stats"),
+        )],
+        vec![InlineKeyboardButton::callback(
             "🗑 Закрыть",
             format!("s:close"),
         )],
     ]);
     (text, markup)
+}
+
+/// The per-chat correction statistics view: total count, a per-layout-pair
+/// breakdown with inline bars, and when the last correction fired.
+fn stats_view(
+    stats: &[(String, i64)],
+    total: i64,
+    last_correction_at: Option<&str>,
+) -> (String, InlineKeyboardMarkup) {
+    let mut text = format!("📊 <b>Статистика чата</b>\nПодсказок всего: <b>{total}</b>");
+    if let Some(last) = last_correction_at {
+        text.push_str(&format!("\nПоследняя: <b>{last}</b> UTC"));
+    }
+    if stats.is_empty() {
+        text.push_str(
+            "\n\nПока пусто — исправлю чью-нибудь раскладку, и здесь появится статистика.",
+        );
+    } else {
+        let max = stats.iter().map(|(_, c)| *c).max().unwrap_or(0);
+        text.push_str("\n\n<b>По направлениям:</b>");
+        for (pair, count) in stats {
+            text.push_str(&format!("\n{} {} <b>{count}</b>", pair, bar(*count, max),));
+        }
+    }
+    let markup = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        "↩️ Назад",
+        "s:menu",
+    )]]);
+    (text, markup)
+}
+
+/// A tiny inline bar for the stats view, scaled to the largest count.
+fn bar(count: i64, max: i64) -> String {
+    if max <= 0 || count <= 0 {
+        return String::new();
+    }
+    let width = ((count as f64 / max as f64) * 10.0).ceil().max(1.0) as usize;
+    "█".repeat(width.min(10))
 }
 
 fn langs_view(settings: &ChatSettings, enabled: &[Lang]) -> (String, InlineKeyboardMarkup) {
@@ -204,6 +246,7 @@ pub enum MenuAction {
     OpenLangs,
     ToggleLang(Lang),
     FlipAll,
+    Stats,
     Root,
     Close,
 }
@@ -218,6 +261,7 @@ fn parse_action(data: &str) -> Option<MenuAction> {
         "replace" => Some(MenuAction::ToggleReplacement),
         "langs" => Some(MenuAction::OpenLangs),
         "flip" => Some(MenuAction::FlipAll),
+        "stats" => Some(MenuAction::Stats),
         "menu" => Some(MenuAction::Root),
         "close" => Some(MenuAction::Close),
         "lang" => Some(MenuAction::ToggleLang(parts.get(2)?.parse::<Lang>().ok()?)),
@@ -313,6 +357,19 @@ pub async fn settings_callback(
                     }
                 ))
                 .await?;
+        }
+        MenuAction::Stats => {
+            let stats = state
+                .storage
+                .pair_stats(chat_id.0)
+                .await
+                .unwrap_or_default();
+            let (text, markup) = stats_view(
+                &stats,
+                settings.corrections,
+                settings.last_correction_at.as_deref(),
+            );
+            refresh(&bot, chat_id, menu_message_id, text, markup).await;
         }
         MenuAction::OpenLangs | MenuAction::Root => {
             let (text, markup) = if action == MenuAction::Root {
