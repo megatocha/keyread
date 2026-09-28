@@ -78,7 +78,8 @@ async fn run(cfg: Config) -> Result<()> {
         "detection engine ready"
     );
 
-    let state = AppState::new(cfg.clone(), engine, storage);
+    let raw_bot = teloxide::Bot::new(cfg.bot_token.clone());
+    let state = AppState::new(cfg.clone(), raw_bot, engine, storage);
     state.metrics.started_at.store(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

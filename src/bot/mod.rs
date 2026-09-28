@@ -22,7 +22,7 @@ pub type ThrottledBot = Arc<Throttle<Bot>>;
 
 pub async fn run(state: AppState) -> Result<()> {
     let bot: ThrottledBot = Arc::new(Throttle::new_spawn(
-        Bot::new(state.cfg.bot_token.clone()),
+        state.raw_bot.clone(),
         Limits::default(),
     ));
 
@@ -36,7 +36,7 @@ pub async fn run(state: AppState) -> Result<()> {
                 .filter_command::<handlers::Command>()
                 .endpoint(handlers::command),
         )
-        .branch(Update::filter_callback_query().endpoint(settings::settings_callback))
+        .branch(Update::filter_callback_query().endpoint(callback_route))
         .branch(Update::filter_message().endpoint(handlers::message));
 
     let mut dispatcher = Dispatcher::builder(bot.clone(), handler)
@@ -59,6 +59,21 @@ pub async fn run(state: AppState) -> Result<()> {
         )
         .await?;
     Ok(())
+}
+
+/// Route callback queries: settings menu buttons vs. the mute button on
+/// replacement-mode notifications.
+async fn callback_route(
+    bot: ThrottledBot,
+    state: AppState,
+    q: CallbackQuery,
+) -> ResponseResult<()> {
+    match q.data.as_deref() {
+        Some(data) if data.starts_with("mute:") => {
+            handlers::mute_replacement_callback(bot, state, q).await
+        }
+        _ => settings::settings_callback(bot, state, q).await,
+    }
 }
 
 /// Resolves on SIGINT (all platforms) or SIGTERM (unix) — `docker stop`

@@ -214,6 +214,27 @@ mod tests {
         st.bump_corrections(id).await.unwrap();
         assert_eq!(st.chat_settings(id).await.unwrap().corrections, 2);
 
+        // Replacement mode is on by default and toggles per chat.
+        assert!(st.chat_settings(id).await.unwrap().replace_messages);
+        st.set_replace_messages(id, false).await.unwrap();
+        assert!(!st.chat_settings(id).await.unwrap().replace_messages);
+
         assert!(st.ping().await);
+    }
+
+    #[tokio::test]
+    async fn replacement_mutes() {
+        let st = tmp_storage().await;
+        let (chat, user) = (42, 1000);
+        assert!(!st.is_replacement_muted(chat, user).await);
+
+        st.mute_replacement(chat, user).await.unwrap();
+        assert!(st.is_replacement_muted(chat, user).await);
+
+        // Muting is per user per chat: other chats/users stay unmuted, and
+        // re-muting is idempotent.
+        st.mute_replacement(chat, user).await.unwrap();
+        assert!(!st.is_replacement_muted(chat, user + 1).await);
+        assert!(!st.is_replacement_muted(chat + 1, user).await);
     }
 }

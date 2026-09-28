@@ -395,7 +395,7 @@ pub async fn settings_callback(
 
 /// Whether the user may change chat settings: chat administrators only
 /// (in private chats the user is effectively the owner).
-async fn can_manage_settings(bot: &ThrottledBot, chat: &Chat, user: &User) -> bool {
+pub(crate) async fn can_manage_settings(bot: &ThrottledBot, chat: &Chat, user: &User) -> bool {
     if matches!(chat.kind, ChatKind::Private(_)) {
         return true;
     }

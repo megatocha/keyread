@@ -3,6 +3,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use teloxide::Bot;
+
 use crate::config::Config;
 use crate::detection::Engine;
 use crate::storage::Storage;
@@ -12,15 +14,19 @@ pub struct AppState(Arc<Inner>);
 
 pub struct Inner {
     pub cfg: Config,
+    /// The plain (unthrottled) bot client — used for raw Bot API calls that
+    /// typed teloxide methods do not cover yet (e.g. ephemeral messages).
+    pub raw_bot: Bot,
     pub engine: Engine,
     pub storage: Storage,
     pub metrics: Metrics,
 }
 
 impl AppState {
-    pub fn new(cfg: Config, engine: Engine, storage: Storage) -> Self {
+    pub fn new(cfg: Config, raw_bot: Bot, engine: Engine, storage: Storage) -> Self {
         Self(Arc::new(Inner {
             cfg,
+            raw_bot,
             engine,
             storage,
             metrics: Metrics::default(),

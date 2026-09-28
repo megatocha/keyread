@@ -3,9 +3,9 @@
 use std::sync::atomic::Ordering;
 
 use teloxide::prelude::*;
-use teloxide::types::LinkPreviewOptions;
+use teloxide::types::{ChatKind, LinkPreviewOptions, ParseMode, User};
 use teloxide::utils::command::BotCommands;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::layouts::Lang;
 use crate::state::AppState;
@@ -49,20 +49,25 @@ pub async fn command(
     let answer = match cmd {
         Command::Start | Command::Help => Ok(help_text()),
         Command::Settings => unreachable!("handled above"),
-        Command::On => match state.storage.set_enabled(chat_id.0, true).await {
-            Ok(()) => Ok("✅ Включено: буду подсказывать переводы раскладки в этом чате.".into()),
-            Err(e) => {
-                warn!(error = %e, "set_enabled failed");
-                Err("⚠️ Не удалось сохранить настройку, попробуйте позже.".to_string())
+        Command::On | Command::Off => {
+            // /on and /off change chat settings — administrators only.
+            if !can_change_settings(&bot, &msg).await {
+                Ok("⚠️ Настройки может изменить только администратор.".into())
+            } else {
+                let on = matches!(cmd, Command::On);
+                match state.storage.set_enabled(chat_id.0, on).await {
+                    Ok(()) => Ok(if on {
+                        "✅ Включено: буду подсказывать переводы раскладки в этом чате.".into()
+                    } else {
+                        "🔕 Выключено: больше не пишу в этом чате (/on — вернуть).".into()
+                    }),
+                    Err(e) => {
+                        warn!(error = %e, "set_enabled failed");
+                        Err("⚠️ Не удалось сохранить настройку, попробуйте позже.".to_string())
+                    }
+                }
             }
-        },
-        Command::Off => match state.storage.set_enabled(chat_id.0, false).await {
-            Ok(()) => Ok("🔕 Выключено: больше не пишу в этом чате (/on — вернуть).".into()),
-            Err(e) => {
-                warn!(error = %e, "set_enabled failed");
-                Err("⚠️ Не удалось сохранить настройку, попробуйте позже.".to_string())
-            }
-        },
+        }
         Command::Status => {
             let text = match state.storage.chat_settings(chat_id.0).await {
                 Ok(s) => {
@@ -71,8 +76,13 @@ pub async fn command(
                         None => "Все (по умолчанию)".into(),
                     };
                     format!(
-                        "⚙️ Статус этого чата:\n— исправление: {}\n— целевые языки: {}\n— подсказок отправлено: {}\n\nИзменить настройки: /settings",
+                        "⚙️ Статус этого чата:\n— исправление: {}\n— замена сообщений: {}\n— целевые языки: {}\n— подсказок отправлено: {}\n\nИзменить настройки: /settings",
                         if s.enabled { "Включено" } else { "Выключено" },
+                        if s.replace_messages {
+                            "Включена"
+                        } else {
+                            "Выключена"
+                        },
                         langs,
                         s.corrections
                     )
@@ -106,6 +116,14 @@ async fn handle_l(state: &AppState, msg: &Message, args: &str) -> Result<String,
         return Ok("↩️ Отвечайте на текстовое сообщение или фото с подписью.".into());
     };
     Ok(handle_forced(state, msg.chat.id.0, text).await)
+}
+
+/// Whether the command invoker may change chat settings.
+async fn can_change_settings(bot: &ThrottledBot, msg: &Message) -> bool {
+    match msg.from.as_ref() {
+        Some(user) => crate::bot::settings::can_manage_settings(bot, &msg.chat, user).await,
+        None => false,
+    }
 }
 
 /// Handler of the manual `/l <text>` command: run the same hypothesis
@@ -180,6 +198,43 @@ pub async fn message(bot: ThrottledBot, state: AppState, msg: Message) -> Respon
     );
 
     let reply = render_reply(&state.cfg.reply_template, &correction.text);
+
+    // Replacement mode: delete the wrong-layout message and post the
+    // translation instead. Requires the bot to have delete rights, so it
+    // only applies to public (group) chats; everything else falls back to a
+    // plain silent correction.
+    let replace = settings.replace_messages && matches!(msg.chat.kind, ChatKind::Public(_));
+    if replace {
+        match bot.delete_message(msg.chat.id, msg.id).await {
+            Ok(_) => {
+                send_replacement(&bot, &msg, &reply).await;
+                if let Some(user) = msg.from.as_ref() {
+                    if !state
+                        .storage
+                        .is_replacement_muted(msg.chat.id.0, user.id.0)
+                        .await
+                    {
+                        send_replacement_notification(&state, msg.chat.id, user.id.0).await;
+                    }
+                }
+                state
+                    .metrics
+                    .corrections_sent
+                    .fetch_add(1, Ordering::Relaxed);
+                state
+                    .metrics
+                    .note_correction_pair(&format!("{}->{}", correction.active, correction.lang));
+                if let Err(e) = state.storage.bump_corrections(msg.chat.id.0).await {
+                    warn!(error = %e, "bump_corrections failed");
+                }
+                return Ok(());
+            }
+            Err(e) => {
+                debug!(error = %e, "cannot delete message; falling back to a plain correction");
+            }
+        }
+    }
+
     match bot
         .send_message(msg.chat.id, reply)
         .disable_notification(true)
@@ -212,6 +267,103 @@ pub async fn message(bot: ThrottledBot, state: AppState, msg: Message) -> Respon
     Ok(())
 }
 
+/// The public replacement message: bold sender name linked to their account
+/// (no @tag), followed by the translation.
+async fn send_replacement(bot: &ThrottledBot, msg: &Message, translation: &str) {
+    let text = match msg.from.as_ref() {
+        Some(user) => {
+            let name = escape_html(&full_name(user));
+            format!(
+                "<b><a href=\"tg://user?id={}\">{}</a>:</b> {}",
+                user.id.0, name, translation
+            )
+        }
+        None => translation.to_string(),
+    };
+    if let Err(e) = bot
+        .send_message(msg.chat.id, text)
+        .parse_mode(ParseMode::Html)
+        .await
+    {
+        warn!(error = %e, "failed to send replacement message");
+    }
+}
+
+/// The private (visible only to the author) notification about replacement
+/// mode, with a "don't notify again" button. Sent as an ephemeral group
+/// message via the raw Bot API 10.3 call (not yet typed in teloxide): the
+/// regular `sendMessage` with `ephemeral_message_parameters`.
+async fn send_replacement_notification(state: &AppState, chat_id: ChatId, user_id: u64) {
+    let payload = serde_json::json!({
+        "chat_id": chat_id.0,
+        "text": "В этом чате включен режим перевода с заменой сообщений. \
+                 Это значит, что ваше сообщение удалено, но переведено ботом. \
+                 Администратор чата может отключить эту функцию в настройках.",
+        "reply_markup": { "inline_keyboard": [[ {
+            "text": "Не уведомлять снова",
+            "callback_data": format!("mute:{chat_id}:{user_id}"),
+        } ]]},
+        "ephemeral_message_parameters": { "receiver_user_id": user_id },
+    });
+    let url = format!(
+        "https://api.telegram.org/bot{}/sendMessage",
+        state.cfg.bot_token
+    );
+    let result = state
+        .raw_bot
+        .client()
+        .post(url)
+        .header("content-type", "application/json")
+        .body(serde_json::to_vec(&payload).unwrap_or_default())
+        .send()
+        .await;
+    match result {
+        Ok(resp) if resp.status().is_success() => {}
+        Ok(resp) => warn!(status = %resp.status(), "replacement notification rejected"),
+        Err(e) => warn!(error = %e, "failed to send replacement notification"),
+    }
+}
+
+fn full_name(user: &User) -> String {
+    match &user.last_name {
+        Some(last) if !last.is_empty() => format!("{} {last}", user.first_name),
+        _ => user.first_name.clone(),
+    }
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Callback for the "Не уведомлять снова" button on the replacement-mode
+/// notification (ephemeral message): mutes the notification for this user
+/// in this chat.
+pub async fn mute_replacement_callback(
+    bot: ThrottledBot,
+    state: AppState,
+    q: CallbackQuery,
+) -> ResponseResult<()> {
+    let Some(data) = q.data.as_deref() else {
+        return Ok(());
+    };
+    let parts: Vec<&str> = data.split(':').collect();
+    if parts.len() != 3 || parts[0] != "mute" {
+        return Ok(());
+    }
+    let (Ok(chat_id), Ok(user_id)) = (parts[1].parse::<i64>(), parts[2].parse::<u64>()) else {
+        return Ok(());
+    };
+    if let Err(e) = state.storage.mute_replacement(chat_id, user_id).await {
+        warn!(error = %e, "mute_replacement failed");
+    }
+    bot.answer_callback_query(q.id.clone())
+        .text("🔕 Больше не уведомлять")
+        .await?;
+    Ok(())
+}
+
 fn render_reply(template: &str, translation: &str) -> String {
     let text = template.replace("{translation}", translation);
     if text.chars().count() > MAX_REPLY_CHARS {
@@ -228,11 +380,13 @@ fn help_text() -> String {
      Поддерживаемые языки: {langs}.\n\n\
      Команды:\n\
      /l текст — перевести вручную; можно ответить /l на сообщение\n\
-     /settings — настройки чата (кнопки)\n\
+     /settings — настройки чата (кнопки, только для админов)\n\
      /on — включить в этом чате\n\
      /off — выключить в этом чате\n\
      /status — статус чата\n\n\
-     Ответы приходят обычным сообщением без уведомления. В группах мне нужно разрешение видеть все \
+     Ответы приходят обычным сообщением без уведомления. По умолчанию включена \
+     замена: сообщение с неверной раскладкой удаляется, а бот публикует перевод.\
+     \n\nВ группах мне нужно разрешение видеть все \
      сообщения (в @BotFather: /setprivacy → Disable) — или сделайте меня админом."
         .replace("{langs}", Lang::all_codes())
 }
