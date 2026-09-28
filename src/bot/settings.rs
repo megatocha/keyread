@@ -138,7 +138,7 @@ fn langs_view(
     enabled: &[Lang],
     uid: u64,
 ) -> (String, InlineKeyboardMarkup) {
-    let text = "🎯 <b>Целевые языки</b>\n\
+    let text = "🎯 <b>Целевые языки</b>\n\n\
                 В какие языки переводить в этом чате.\n\
                 «Переключить всё» инвертирует выбор целиком."
         .to_string();
