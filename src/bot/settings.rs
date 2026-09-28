@@ -71,15 +71,17 @@ fn lang_selected(settings: &ChatSettings, lang: Lang) -> bool {
 pub async fn send_menu(
     bot: ThrottledBot,
     state: AppState,
-    chat_id: ChatId,
+    chat: &Chat,
     reply_to: Option<MessageId>,
 ) -> ResponseResult<()> {
+    let chat_id = chat.id;
     let settings = state
         .storage
         .chat_settings(chat_id.0)
         .await
         .unwrap_or_default();
-    let (text, markup) = root_view(&settings, &state.cfg.enabled_langs);
+    let is_group = is_group_chat(chat);
+    let (text, markup) = root_view(&settings, &state.cfg.enabled_langs, is_group);
     let mut request = bot
         .send_message(chat_id, text)
         .parse_mode(ParseMode::Html)
@@ -91,16 +93,24 @@ pub async fn send_menu(
     Ok(())
 }
 
-fn root_view(settings: &ChatSettings, enabled: &[Lang]) -> (String, InlineKeyboardMarkup) {
+/// Whether the chat is a group/supergroup (as opposed to private/channel).
+fn is_group_chat(chat: &Chat) -> bool {
+    matches!(chat.kind, ChatKind::Public(_))
+}
+
+fn root_view(
+    settings: &ChatSettings,
+    enabled: &[Lang],
+    is_group: bool,
+) -> (String, InlineKeyboardMarkup) {
     let on = settings.enabled;
     let replace = settings.replace_messages;
     let effective = effective_langs(settings, enabled);
     let label = langs_label(&effective, enabled);
-    let text = format!(
+    let mut text = format!(
         "⚙️ <b>Настройки</b>\n\n\
          🔎 Исправление раскладки: {} <b>{}</b>\n\
-         🎯 Целевые языки: <b>{}</b>\n\
-         ✂️ Замена сообщений: {} <b>{}</b>",
+         🎯 Целевые языки: <b>{}</b>",
         if on { "✅" } else { "☑️" },
         if on {
             "Включено"
@@ -108,14 +118,19 @@ fn root_view(settings: &ChatSettings, enabled: &[Lang]) -> (String, InlineKeyboa
             "Выключено"
         },
         label,
-        if replace { "✅" } else { "☑️" },
-        if replace {
-            "Включена"
-        } else {
-            "Выключена"
-        },
     );
-    let markup = InlineKeyboardMarkup::new(vec![
+    if is_group {
+        text.push_str(&format!(
+            "\n✂️ Замена сообщений: {} <b>{}</b>",
+            if replace { "✅" } else { "☑️" },
+            if replace {
+                "Включена"
+            } else {
+                "Выключена"
+            },
+        ));
+    }
+    let mut rows = vec![
         vec![InlineKeyboardButton::callback(
             if on {
                 "🔎 Исправление: ✅"
@@ -128,23 +143,26 @@ fn root_view(settings: &ChatSettings, enabled: &[Lang]) -> (String, InlineKeyboa
             format!("🎯 Языки: {label}"),
             format!("s:langs"),
         )],
-        vec![InlineKeyboardButton::callback(
+    ];
+    if is_group {
+        rows.push(vec![InlineKeyboardButton::callback(
             if replace {
                 "✂️ Замена сообщений: ✅"
             } else {
                 "✂️ Замена сообщений: ☑️"
             },
             format!("s:replace"),
-        )],
-        vec![InlineKeyboardButton::callback(
-            "📊 Статистика",
-            format!("s:stats"),
-        )],
-        vec![InlineKeyboardButton::callback(
-            "🗑 Закрыть",
-            format!("s:close"),
-        )],
-    ]);
+        )]);
+    }
+    rows.push(vec![InlineKeyboardButton::callback(
+        "📊 Статистика",
+        format!("s:stats"),
+    )]);
+    rows.push(vec![InlineKeyboardButton::callback(
+        "🗑 Закрыть",
+        format!("s:close"),
+    )]);
+    let markup = InlineKeyboardMarkup::new(rows);
     (text, markup)
 }
 
@@ -304,6 +322,7 @@ pub async fn settings_callback(
 
     let chat_id = message.chat.id;
     let menu_message_id = message.id;
+    let is_group = is_group_chat(&message.chat);
     let enabled_langs = state.cfg.enabled_langs.as_slice();
     let settings = state
         .storage
@@ -322,7 +341,7 @@ pub async fn settings_callback(
                 .chat_settings(chat_id.0)
                 .await
                 .unwrap_or_default();
-            let (text, markup) = root_view(&settings, enabled_langs);
+            let (text, markup) = root_view(&settings, enabled_langs, is_group);
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
             bot.answer_callback_query(q.id.clone())
                 .text(format!(
@@ -345,7 +364,7 @@ pub async fn settings_callback(
                 .chat_settings(chat_id.0)
                 .await
                 .unwrap_or_default();
-            let (text, markup) = root_view(&settings, enabled_langs);
+            let (text, markup) = root_view(&settings, enabled_langs, is_group);
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
             bot.answer_callback_query(q.id.clone())
                 .text(format!(
@@ -373,7 +392,7 @@ pub async fn settings_callback(
         }
         MenuAction::OpenLangs | MenuAction::Root => {
             let (text, markup) = if action == MenuAction::Root {
-                root_view(&settings, enabled_langs)
+                root_view(&settings, enabled_langs, is_group)
             } else {
                 langs_view(&settings, enabled_langs)
             };
