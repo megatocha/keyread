@@ -43,9 +43,8 @@ pub async fn command(
 ) -> ResponseResult<()> {
     state.metrics.commands.fetch_add(1, Ordering::Relaxed);
     let chat_id = msg.chat.id;
-    let uid = msg.from.as_ref().map(|u| u.id.0).unwrap_or_default();
     if let Command::Settings = cmd {
-        return crate::bot::settings::send_menu(bot, state, chat_id, Some(msg.id), uid).await;
+        return crate::bot::settings::send_menu(bot, state, chat_id, Some(msg.id)).await;
     }
     let answer = match cmd {
         Command::Start | Command::Help => Ok(help_text()),
@@ -153,8 +152,7 @@ pub async fn message(bot: ThrottledBot, state: AppState, msg: Message) -> Respon
         let t = t.trim();
         t == "настройки" || t.eq_ignore_ascii_case("settings")
     }) {
-        return crate::bot::settings::send_menu(bot, state, msg.chat.id, Some(msg.id), from.id.0)
-            .await;
+        return crate::bot::settings::send_menu(bot, state, msg.chat.id, Some(msg.id)).await;
     }
 
     let settings = match state.storage.chat_settings(msg.chat.id.0).await {

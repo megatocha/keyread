@@ -14,6 +14,8 @@ pub struct ChatSettings {
     pub enabled: bool,
     /// Restricted correction targets; `None` = bot default.
     pub langs: Option<Vec<Lang>>,
+    /// Wrong-layout messages are deleted and replaced with the translation.
+    pub replace_messages: bool,
     pub corrections: i64,
 }
 
@@ -22,6 +24,7 @@ impl Default for ChatSettings {
         Self {
             enabled: true,
             langs: None,
+            replace_messages: true,
             corrections: 0,
         }
     }
@@ -55,13 +58,14 @@ impl Storage {
     }
 
     pub async fn chat_settings(&self, chat_id: i64) -> anyhow::Result<ChatSettings> {
-        let row: Option<(i64, Option<String>, i64)> = sqlx::query_as(
-            "SELECT enabled, langs, corrections FROM chat_settings WHERE chat_id = ?",
+        let row: Option<(i64, Option<String>, i64, i64)> = sqlx::query_as(
+            "SELECT enabled, langs, corrections, replace_messages
+             FROM chat_settings WHERE chat_id = ?",
         )
         .bind(chat_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((enabled, langs, corrections)) = row else {
+        let Some((enabled, langs, corrections, replace_messages)) = row else {
             return Ok(ChatSettings::default());
         };
         let langs = match langs {
@@ -76,8 +80,50 @@ impl Storage {
         Ok(ChatSettings {
             enabled: enabled != 0,
             langs,
+            replace_messages: replace_messages != 0,
             corrections,
         })
+    }
+
+    pub async fn set_replace_messages(
+        &self,
+        chat_id: i64,
+        replace_messages: bool,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "UPDATE chat_settings SET replace_messages = ?,
+             updated_at = datetime('now') WHERE chat_id = ?",
+        )
+        .bind(replace_messages)
+        .bind(chat_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Whether the user muted the "replacement mode" notification in a chat.
+    pub async fn is_replacement_muted(&self, chat_id: i64, user_id: u64) -> bool {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM replacement_mutes WHERE chat_id = ? AND user_id = ?",
+        )
+        .bind(chat_id)
+        .bind(user_id as i64)
+        .fetch_one(&self.pool)
+        .await
+        .map(|c| c > 0)
+        .unwrap_or(false)
+    }
+
+    pub async fn mute_replacement(&self, chat_id: i64, user_id: u64) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO replacement_mutes (chat_id, user_id) VALUES (?, ?)
+             ON CONFLICT(chat_id, user_id) DO NOTHING",
+        )
+        .bind(chat_id)
+        .bind(user_id as i64)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn set_enabled(&self, chat_id: i64, enabled: bool) -> anyhow::Result<()> {

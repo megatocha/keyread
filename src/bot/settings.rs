@@ -2,14 +2,14 @@
 //! data-driven buttons like "🔎 Исправление: ✅", toggle-in-renderer,
 //! refresh via edit_message_text, toasts on callback answers).
 //!
-//! Backend differences: callback data carries the menu owner's id (only the
-//! invoker can press the buttons), callback actions are parsed into a typed
-//! enum, and re-rendering is idempotent ("message is not modified" is
-//! treated as success).
+//! Backend differences: callback actions are parsed into a typed enum,
+//! button presses are allowed to chat administrators only, and re-rendering
+//! is idempotent ("message is not modified" is treated as success).
 
 use teloxide::prelude::*;
 use teloxide::types::{
-    InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode, ReplyParameters,
+    Chat, ChatKind, InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode,
+    ReplyParameters, User,
 };
 use tracing::warn;
 
@@ -73,14 +73,13 @@ pub async fn send_menu(
     state: AppState,
     chat_id: ChatId,
     reply_to: Option<MessageId>,
-    uid: u64,
 ) -> ResponseResult<()> {
     let settings = state
         .storage
         .chat_settings(chat_id.0)
         .await
         .unwrap_or_default();
-    let (text, markup) = root_view(&settings, &state.cfg.enabled_langs, uid);
+    let (text, markup) = root_view(&settings, &state.cfg.enabled_langs);
     let mut request = bot
         .send_message(chat_id, text)
         .parse_mode(ParseMode::Html)
@@ -92,18 +91,16 @@ pub async fn send_menu(
     Ok(())
 }
 
-fn root_view(
-    settings: &ChatSettings,
-    enabled: &[Lang],
-    uid: u64,
-) -> (String, InlineKeyboardMarkup) {
+fn root_view(settings: &ChatSettings, enabled: &[Lang]) -> (String, InlineKeyboardMarkup) {
     let on = settings.enabled;
+    let replace = settings.replace_messages;
     let effective = effective_langs(settings, enabled);
     let label = langs_label(&effective, enabled);
     let text = format!(
         "⚙️ <b>Настройки</b>\n\n\
          🔎 Исправление раскладки: {} <b>{}</b>\n\
-         🎯 Целевые языки: <b>{}</b>",
+         🎯 Целевые языки: <b>{}</b>\n\
+         ✂️ Замена сообщений: {} <b>{}</b>",
         if on { "✅" } else { "☑️" },
         if on {
             "Включено"
@@ -111,6 +108,12 @@ fn root_view(
             "Выключено"
         },
         label,
+        if replace { "✅" } else { "☑️" },
+        if replace {
+            "Включена"
+        } else {
+            "Выключена"
+        },
     );
     let markup = InlineKeyboardMarkup::new(vec![
         vec![InlineKeyboardButton::callback(
@@ -119,25 +122,29 @@ fn root_view(
             } else {
                 "🔎 Исправление: ☑️"
             },
-            format!("s:onoff:{uid}"),
+            format!("s:onoff"),
         )],
         vec![InlineKeyboardButton::callback(
             format!("🎯 Языки: {label}"),
-            format!("s:langs:{uid}"),
+            format!("s:langs"),
+        )],
+        vec![InlineKeyboardButton::callback(
+            if replace {
+                "✂️ Замена сообщений: ✅"
+            } else {
+                "✂️ Замена сообщений: ☑️"
+            },
+            format!("s:replace"),
         )],
         vec![InlineKeyboardButton::callback(
             "🗑 Закрыть",
-            format!("s:close:{uid}"),
+            format!("s:close"),
         )],
     ]);
     (text, markup)
 }
 
-fn langs_view(
-    settings: &ChatSettings,
-    enabled: &[Lang],
-    uid: u64,
-) -> (String, InlineKeyboardMarkup) {
+fn langs_view(settings: &ChatSettings, enabled: &[Lang]) -> (String, InlineKeyboardMarkup) {
     let text = "🎯 <b>Целевые языки</b>\n\n\
                 В какие языки переводить в этом чате.\n\
                 «Переключить всё» инвертирует выбор целиком."
@@ -152,7 +159,7 @@ fn langs_view(
         };
         row.push(InlineKeyboardButton::callback(
             format!("{mark} {}", lang_label(*lang)),
-            format!("s:lang:{}:{uid}", lang.code()),
+            format!("s:lang:{}", lang.code()),
         ));
         if row.len() == 2 {
             rows.push(std::mem::take(&mut row));
@@ -162,8 +169,8 @@ fn langs_view(
         rows.push(row);
     }
     rows.push(vec![
-        InlineKeyboardButton::callback("↩️ Назад", format!("s:menu:{uid}")),
-        InlineKeyboardButton::callback("🔀 Переключить всё", format!("s:flip:{uid}")),
+        InlineKeyboardButton::callback("↩️ Назад", format!("s:menu")),
+        InlineKeyboardButton::callback("🔀 Переключить всё", format!("s:flip")),
     ]);
     (text, InlineKeyboardMarkup::new(rows))
 }
@@ -189,11 +196,11 @@ async fn refresh(
 }
 
 /// Typed callback actions for the settings menu. Callback data format:
-/// `s:<action>[:<argument>]:<uid>` — the menu owner id is always the last
-/// segment.
+/// `s:<action>[:<argument>]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
     ToggleEnabled,
+    ToggleReplacement,
     OpenLangs,
     ToggleLang(Lang),
     FlipAll,
@@ -201,22 +208,21 @@ pub enum MenuAction {
     Close,
 }
 
-fn parse_action(data: &str) -> Option<(MenuAction, u64)> {
+fn parse_action(data: &str) -> Option<MenuAction> {
     let parts: Vec<&str> = data.split(':').collect();
-    if parts.first() != Some(&"s") || parts.len() < 3 {
+    if parts.first() != Some(&"s") || parts.len() < 2 {
         return None;
     }
-    let uid = parts.last()?.parse::<u64>().ok()?;
-    let action = match parts[1] {
-        "onoff" => MenuAction::ToggleEnabled,
-        "langs" => MenuAction::OpenLangs,
-        "flip" => MenuAction::FlipAll,
-        "menu" => MenuAction::Root,
-        "close" => MenuAction::Close,
-        "lang" => MenuAction::ToggleLang(parts.get(2)?.parse::<Lang>().ok()?),
-        _ => return None,
-    };
-    Some((action, uid))
+    match parts[1] {
+        "onoff" => Some(MenuAction::ToggleEnabled),
+        "replace" => Some(MenuAction::ToggleReplacement),
+        "langs" => Some(MenuAction::OpenLangs),
+        "flip" => Some(MenuAction::FlipAll),
+        "menu" => Some(MenuAction::Root),
+        "close" => Some(MenuAction::Close),
+        "lang" => Some(MenuAction::ToggleLang(parts.get(2)?.parse::<Lang>().ok()?)),
+        _ => None,
+    }
 }
 
 /// Callback entry point for the settings menu.
@@ -235,17 +241,18 @@ pub async fn settings_callback(
     else {
         return Ok(());
     };
-    let Some((action, uid)) = parse_action(data) else {
+    let Some(action) = parse_action(data) else {
         bot.answer_callback_query(q.id.clone())
             .text("⚠️ Неизвестное действие")
             .show_alert(true)
             .await?;
         return Ok(());
     };
-    // Only the user who opened the menu can press its buttons.
-    if q.from.id.0 != uid {
+    // Chat settings may only be changed by chat administrators (in private
+    // chats the user is effectively the owner).
+    if !can_manage_settings(&bot, &message.chat, &q.from).await {
         bot.answer_callback_query(q.id.clone())
-            .text("⚠️ Это меню другого пользователя")
+            .text("⚠️ Настройки может изменить только администратор")
             .show_alert(true)
             .await?;
         return Ok(());
@@ -271,7 +278,7 @@ pub async fn settings_callback(
                 .chat_settings(chat_id.0)
                 .await
                 .unwrap_or_default();
-            let (text, markup) = root_view(&settings, enabled_langs, uid);
+            let (text, markup) = root_view(&settings, enabled_langs);
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
             bot.answer_callback_query(q.id.clone())
                 .text(format!(
@@ -284,11 +291,34 @@ pub async fn settings_callback(
                 ))
                 .await?;
         }
+        MenuAction::ToggleReplacement => {
+            let replace = !settings.replace_messages;
+            if let Err(e) = state.storage.set_replace_messages(chat_id.0, replace).await {
+                return error_answer(&bot, &q, e).await;
+            }
+            let settings = state
+                .storage
+                .chat_settings(chat_id.0)
+                .await
+                .unwrap_or_default();
+            let (text, markup) = root_view(&settings, enabled_langs);
+            refresh(&bot, chat_id, menu_message_id, text, markup).await;
+            bot.answer_callback_query(q.id.clone())
+                .text(format!(
+                    "✂️ Замена сообщений > {}",
+                    if replace {
+                        "Включена"
+                    } else {
+                        "Выключена"
+                    }
+                ))
+                .await?;
+        }
         MenuAction::OpenLangs | MenuAction::Root => {
             let (text, markup) = if action == MenuAction::Root {
-                root_view(&settings, enabled_langs, uid)
+                root_view(&settings, enabled_langs)
             } else {
-                langs_view(&settings, enabled_langs, uid)
+                langs_view(&settings, enabled_langs)
             };
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
         }
@@ -298,7 +328,7 @@ pub async fn settings_callback(
                     Ok(result) => result,
                     Err(e) => return error_answer(&bot, &q, e).await,
                 };
-            let (text, markup) = langs_view(&settings, enabled_langs, uid);
+            let (text, markup) = langs_view(&settings, enabled_langs);
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
             bot.answer_callback_query(q.id.clone()).text(toast).await?;
         }
@@ -332,7 +362,7 @@ pub async fn settings_callback(
                 .chat_settings(chat_id.0)
                 .await
                 .unwrap_or_default();
-            let (text, markup) = langs_view(&settings, enabled_langs, uid);
+            let (text, markup) = langs_view(&settings, enabled_langs);
             refresh(&bot, chat_id, menu_message_id, text, markup).await;
             bot.answer_callback_query(q.id.clone())
                 .text(match &settings.langs {
@@ -361,6 +391,21 @@ pub async fn settings_callback(
         }
     }
     Ok(())
+}
+
+/// Whether the user may change chat settings: chat administrators only
+/// (in private chats the user is effectively the owner).
+async fn can_manage_settings(bot: &ThrottledBot, chat: &Chat, user: &User) -> bool {
+    if matches!(chat.kind, ChatKind::Private(_)) {
+        return true;
+    }
+    match bot.get_chat_member(chat.id, user.id).await {
+        Ok(member) => member.is_privileged(),
+        Err(e) => {
+            warn!(error = %e, "get_chat_member failed; denying settings access");
+            false
+        }
+    }
 }
 
 /// Toggle one language in the chat's target-language restriction.
@@ -432,38 +477,35 @@ mod tests {
 
     #[test]
     fn parse_action_accepts_all_buttons() {
+        assert_eq!(parse_action("s:onoff"), Some(MenuAction::ToggleEnabled));
+        assert_eq!(parse_action("s:langs"), Some(MenuAction::OpenLangs));
+        assert_eq!(parse_action("s:menu"), Some(MenuAction::Root));
+        assert_eq!(parse_action("s:flip"), Some(MenuAction::FlipAll));
         assert_eq!(
-            parse_action("s:onoff:123"),
-            Some((MenuAction::ToggleEnabled, 123))
+            parse_action("s:replace"),
+            Some(MenuAction::ToggleReplacement)
         );
-        assert_eq!(
-            parse_action("s:langs:123"),
-            Some((MenuAction::OpenLangs, 123))
-        );
-        assert_eq!(parse_action("s:menu:123"), Some((MenuAction::Root, 123)));
-        assert_eq!(parse_action("s:flip:123"), Some((MenuAction::FlipAll, 123)));
-        assert_eq!(parse_action("s:close:123"), Some((MenuAction::Close, 123)));
+        assert_eq!(parse_action("s:close"), Some(MenuAction::Close));
     }
 
     #[test]
     fn parse_action_parses_lang_with_argument() {
-        // The language code sits between the action and the owner id.
         assert_eq!(
-            parse_action("s:lang:ru:123"),
-            Some((MenuAction::ToggleLang(Lang::Ru), 123))
+            parse_action("s:lang:ru"),
+            Some(MenuAction::ToggleLang(Lang::Ru))
         );
         assert_eq!(
-            parse_action("s:lang:he:18446744073709551615"),
-            Some((MenuAction::ToggleLang(Lang::He), u64::MAX))
+            parse_action("s:lang:he"),
+            Some(MenuAction::ToggleLang(Lang::He))
         );
     }
 
     #[test]
     fn parse_action_rejects_garbage() {
-        assert_eq!(parse_action("settings:onoff:1"), None);
-        assert_eq!(parse_action("s:lang:notalang:1"), None);
-        assert_eq!(parse_action("s:onoff:notanumber"), None);
-        assert_eq!(parse_action("s:lang:ru"), None);
+        assert_eq!(parse_action("settings:onoff"), None);
+        assert_eq!(parse_action("s:lang:notalang"), None);
+        assert_eq!(parse_action("s:unknown"), None);
+        assert_eq!(parse_action("s:lang"), None);
         assert_eq!(parse_action(""), None);
     }
 }
