@@ -60,7 +60,10 @@ pub async fn run(state: AppState) -> Result<()> {
 
 async fn handle_update(state: &AppState, update: Update) {
     match update.content {
-        UpdateContent::Message(msg) => handlers::message(state, &msg).await,
+        // Via `update` (not `message`): slash commands must be parsed first,
+        // otherwise `/settings`, `/l`, `/on` etc. are silently dropped by
+        // the message prefilter.
+        UpdateContent::Message(msg) => handlers::update(state, &msg).await,
         UpdateContent::CallbackQuery(q) => handlers::callback(state, &q).await,
         _ => {}
     }

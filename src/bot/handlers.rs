@@ -249,17 +249,6 @@ fn is_group(chat: &Chat) -> bool {
     matches!(chat.type_field, ChatType::Group | ChatType::Supergroup)
 }
 
-/// Plain chat message (used for command answers).
-async fn answer(state: &AppState, chat_id: i64, text: &str) {
-    let params = SendMessageParams::builder()
-        .chat_id(chat_id)
-        .text(text.to_string())
-        .build();
-    if let Err(e) = state.api.send_message(&params).await {
-        warn!(error = %e, "failed to send message");
-    }
-}
-
 async fn record(state: &AppState, chat_id: i64, pair: &str) {
     state
         .metrics
