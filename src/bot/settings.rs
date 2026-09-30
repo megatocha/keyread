@@ -1,6 +1,6 @@
-//! Rich settings menu (Bot API 10.1/10.3): headings, a compact state table,
-//! collapsible explanations and native in-message buttons with styles,
-//! sent via `sendRichMessage` and refreshed via `editMessageText`.
+//! Rich settings menu (Bot API 10.1/10.3): a minimal root view where each
+//! row opens a submenu with a full explanation, plus native in-message
+//! buttons, sent via `sendRichMessage` and refreshed via `editMessageText`.
 //!
 //! Backend notes: callback actions are parsed into a typed enum, button
 //! presses are allowed to chat administrators only, and re-rendering is
@@ -80,13 +80,6 @@ fn callback_button(label: &str, data: &str, style: Option<&str>) -> String {
     }
 }
 
-fn disabled_button(label: &str) -> String {
-    format!(
-        "<tg-button type=\"disabled\">{}</tg-button>",
-        escape_html(label)
-    )
-}
-
 fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -134,95 +127,106 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>) {
     }
 }
 
-/// Root settings view as rich HTML: a compact state table (Bot API 10.3),
-/// collapsible explanations for each option, and native in-message buttons
-/// with styles and alignment (Bot API 10.3).
+/// Root settings view: one quiet line per setting, each opening a submenu
+/// with a full explanation. No state tables, no inline details — the value
+/// shown on each button is the current state.
 fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> String {
-    let on = settings.enabled;
-    let replace = settings.replace_messages;
     let effective = effective_langs(settings, enabled);
     let label = langs_label(&effective, enabled);
     let mut html = String::from("<h1>⚙️ Настройки</h1>");
-    html.push_str(
-        "<p>Здесь настраивается исправление раскладки в этом чате. \
-         Кнопки ниже переключают параметры сразу в сообщении.</p>",
-    );
-    html.push_str("<table compact><caption>Текущее состояние</caption>");
-    html.push_str(&format!(
-        "<tr><td>🔎 Исправление</td><td><b>{}</b></td></tr>",
-        if on {
-            "Включено ✅"
-        } else {
-            "Выключено ☑️"
-        },
-    ));
-    html.push_str(&format!(
-        "<tr><td>🎯 Языки</td><td><b>{}</b></td></tr>",
-        escape_html(&label),
-    ));
-    if is_group {
-        html.push_str(&format!(
-            "<tr><td>✂️ Замена</td><td><b>{}</b></td></tr>",
-            if replace {
-                "Включена ✅"
-            } else {
-                "Выключена ☑️"
-            },
-        ));
-    }
-    html.push_str("</table>");
-    html.push_str(
-        "<details><summary>🔎 Что делает исправление?</summary> \
-         Бот замечает сообщения, набранные в неверной раскладке \
-         (например, «z pfvtnbk» → «я заметил»), и тихо отвечает переводом. \
-         Выключается целиком для этого чата.</details>",
-    );
-    if is_group {
-        html.push_str(
-            "<details><summary>✂️ Что делает замена сообщений?</summary> \
-             Вместо отдельного ответа бот удаляет сообщение с неверной раскладкой \
-             и публикует перевод от вашего имени — чат остаётся чистым. \
-             Нужны права администратора с удалением сообщений; \
-             автор получает одно тихое уведомление, которое можно отключить.</details>",
-        );
-    }
-    html.push_str(
-        "<details><summary>🎯 Зачем выбирать языки?</summary> \
-         Ограничение языков сужает поиск раскладки и убирает ложные срабатывания. \
-         По умолчанию переводятся все включённые языки; \
-         «Переключить всё» инвертирует выбор.</details>",
-    );
-    let on_label = if on {
-        "🔎 Исправление: ✅"
+    html.push_str("<p>Что бот делает с сообщениями в неверной раскладке.</p>");
+    let on_label = if settings.enabled {
+        "🔎 Исправление: включено"
     } else {
-        "🔎 Исправление: ☑️"
+        "🔎 Исправление: выключено"
     };
     html.push_str(&button_row(
-        &callback_button(on_label, "s:onoff", on.then_some("success")),
+        &callback_button(on_label, "s:correction", None),
         "center",
     ));
-    let langs_btn = callback_button(&format!("🎯 Языки: {label}"), "s:langs", Some("primary"));
-    let stats_btn = callback_button("📊 Статистика", "s:stats", Some("primary"));
-    html.push_str(&button_row(&format!("{langs_btn}{stats_btn}"), "center"));
+    html.push_str(&button_row(
+        &callback_button(&format!("🎯 Языки: {label}"), "s:langs", None),
+        "center",
+    ));
     if is_group {
-        let replace_label = if replace {
-            "✂️ Замена сообщений: ✅"
+        let replace_label = if settings.replace_messages {
+            "✂️ Замена: включена"
         } else {
-            "✂️ Замена сообщений: ☑️"
+            "✂️ Замена: выключена"
         };
         html.push_str(&button_row(
-            &callback_button(replace_label, "s:replace", replace.then_some("success")),
-            "center",
-        ));
-    } else {
-        html.push_str("<p>Замена сообщений доступна только в группах.</p>");
-        html.push_str(&button_row(
-            &disabled_button("✂️ Замена: только в группах"),
+            &callback_button(replace_label, "s:replacement", None),
             "center",
         ));
     }
     html.push_str(&button_row(
-        &callback_button("🗑 Закрыть", "s:close", Some("link")),
+        &callback_button("📊 Статистика", "s:stats", Some("link")),
+        "center",
+    ));
+    html.push_str(&button_row(
+        &callback_button("Закрыть", "s:close", Some("link")),
+        "center",
+    ));
+    html
+}
+
+/// "Исправление" submenu: what the bot actually does, stated plainly.
+fn correction_html(on: bool) -> String {
+    let mut html = String::from("<h2>🔎 Исправление раскладки</h2>");
+    html.push_str(
+        "<p>Если сообщение набрано в неверной раскладке — например, \
+         «z pfvtnbk» вместо «я заметил», — бот присылает перевод \
+         тихим сообщением без звука.</p>",
+    );
+    html.push_str(
+        "<p>Ручной перевод командой /l работает всегда, \
+         даже при выключенном исправлении.</p>",
+    );
+    html.push_str(
+        "<p>В группах боту нужен доступ ко всем сообщениям \
+         или права администратора, иначе он ничего не видит.</p>",
+    );
+    let (label, style) = if on {
+        ("Выключить", None)
+    } else {
+        ("Включить", Some("success"))
+    };
+    html.push_str(&button_row(
+        &callback_button(label, "s:onoff", style),
+        "center",
+    ));
+    html.push_str(&button_row(
+        &callback_button("↩️ Назад", "s:menu", Some("link")),
+        "center",
+    ));
+    html
+}
+
+/// "Замена" submenu (groups only): what replacement does and needs.
+fn replacement_html(replace: bool) -> String {
+    let mut html = String::from("<h2>✂️ Замена сообщений</h2>");
+    html.push_str(
+        "<p>Вместо отдельного ответа бот удаляет сообщение с неверной \
+         раскладкой и публикует перевод от имени автора — в чате остаётся \
+         только перевод. Если сообщение было ответом, перевод сохранит связь.</p>",
+    );
+    html.push_str(
+        "<p>Нужны права администратора с удалением сообщений. Если удалить \
+         не выходит, бот просто ответит переводом, а автор получит приватное \
+         предупреждение. Автор также получает одно тихое уведомление о самой \
+         замене — его можно отключить.</p>",
+    );
+    let (label, style) = if replace {
+        ("Выключить", None)
+    } else {
+        ("Включить", Some("success"))
+    };
+    html.push_str(&button_row(
+        &callback_button(label, "s:replace", style),
+        "center",
+    ));
+    html.push_str(&button_row(
+        &callback_button("↩️ Назад", "s:menu", Some("link")),
         "center",
     ));
     html
@@ -231,7 +235,7 @@ fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> Strin
 /// The per-chat correction statistics view as rich HTML: totals plus a
 /// compact per-layout-pair table with inline bars.
 fn stats_html(stats: &[(String, i64)], total: i64, last_correction_at: Option<&str>) -> String {
-    let mut html = String::from("<h2>📊 Статистика чата</h2>");
+    let mut html = String::from("<h2>📊 Статистика</h2>");
     html.push_str(&format!("<p>Подсказок всего: <b>{total}</b></p>"));
     if let Some(last) = last_correction_at {
         html.push_str(&format!(
@@ -241,8 +245,8 @@ fn stats_html(stats: &[(String, i64)], total: i64, last_correction_at: Option<&s
     }
     if stats.is_empty() {
         html.push_str(
-            "<p>Пока пусто — исправлю чью-нибудь раскладку, \
-             и здесь появится статистика.</p>",
+            "<p>Пока пусто — как только бот кого-нибудь поправит, \
+             здесь появится статистика.</p>",
         );
     } else {
         let max = stats.iter().map(|(_, c)| *c).max().unwrap_or(0);
@@ -257,11 +261,7 @@ fn stats_html(stats: &[(String, i64)], total: i64, last_correction_at: Option<&s
         html.push_str("</table>");
     }
     html.push_str(&button_row(
-        &format!(
-            "{}{}",
-            callback_button("↩️ Назад", "s:menu", Some("link")),
-            callback_button("🗑 Закрыть", "s:close", Some("link")),
-        ),
+        &callback_button("↩️ Назад", "s:menu", Some("link")),
         "center",
     ));
     html
@@ -277,10 +277,10 @@ fn bar(count: i64, max: i64) -> String {
 }
 
 fn langs_html(settings: &ChatSettings, enabled: &[Lang]) -> String {
-    let mut html = String::from("<h2>🎯 Целевые языки</h2>");
+    let mut html = String::from("<h2>🎯 Языки перевода</h2>");
     html.push_str(
-        "<p>В какие языки переводить в этом чате. \
-         «Переключить всё» инвертирует выбор целиком.</p>",
+        "<p>В какие языки бот переводит. Чем уже список, тем меньше ложных \
+         срабатываний. Если не выбран ни один язык, исправления не срабатывают.</p>",
     );
     let mut row = String::new();
     let mut in_row = 0;
@@ -311,10 +311,6 @@ fn langs_html(settings: &ChatSettings, enabled: &[Lang]) -> String {
         ),
         "center",
     ));
-    html.push_str(&button_row(
-        &callback_button("🗑 Закрыть", "s:close", Some("link")),
-        "center",
-    ));
     html
 }
 
@@ -341,6 +337,8 @@ async fn refresh(state: &AppState, chat_id: i64, message_id: i32, html: String) 
 pub enum MenuAction {
     ToggleEnabled,
     ToggleReplacement,
+    OpenCorrection,
+    OpenReplacement,
     OpenLangs,
     ToggleLang(Lang),
     FlipAll,
@@ -357,6 +355,8 @@ fn parse_action(data: &str) -> Option<MenuAction> {
     match parts[1] {
         "onoff" => Some(MenuAction::ToggleEnabled),
         "replace" => Some(MenuAction::ToggleReplacement),
+        "correction" => Some(MenuAction::OpenCorrection),
+        "replacement" => Some(MenuAction::OpenReplacement),
         "langs" => Some(MenuAction::OpenLangs),
         "flip" => Some(MenuAction::FlipAll),
         "stats" => Some(MenuAction::Stats),
@@ -413,19 +413,32 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
         .unwrap_or_default();
 
     match action {
+        MenuAction::OpenCorrection => {
+            refresh(
+                state,
+                chat_id,
+                menu_message_id,
+                correction_html(settings.enabled),
+            )
+            .await;
+        }
+        MenuAction::OpenReplacement => {
+            // The button is hidden in private chats, but a stale menu may
+            // still carry it — fall back to the root view there.
+            let html = if is_group_chat(&message.chat) {
+                replacement_html(settings.replace_messages)
+            } else {
+                root_html(&settings, &enabled_langs, false)
+            };
+            refresh(state, chat_id, menu_message_id, html).await;
+        }
         MenuAction::ToggleEnabled => {
             let enabled = !settings.enabled;
             if let Err(e) = state.storage.set_enabled(chat_id, enabled).await {
                 error_answer(state, q, e).await;
                 return;
             }
-            let settings = state
-                .storage
-                .chat_settings(chat_id)
-                .await
-                .unwrap_or_default();
-            let html = root_html(&settings, &enabled_langs, is_group_chat(&message.chat));
-            refresh(state, chat_id, menu_message_id, html).await;
+            refresh(state, chat_id, menu_message_id, correction_html(enabled)).await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(format!(
@@ -447,13 +460,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 error_answer(state, q, e).await;
                 return;
             }
-            let settings = state
-                .storage
-                .chat_settings(chat_id)
-                .await
-                .unwrap_or_default();
-            let html = root_html(&settings, &enabled_langs, is_group_chat(&message.chat));
-            refresh(state, chat_id, menu_message_id, html).await;
+            refresh(state, chat_id, menu_message_id, replacement_html(replace)).await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(format!(
@@ -665,6 +672,14 @@ mod tests {
     #[test]
     fn parse_action_accepts_all_buttons() {
         assert_eq!(parse_action("s:onoff"), Some(MenuAction::ToggleEnabled));
+        assert_eq!(
+            parse_action("s:correction"),
+            Some(MenuAction::OpenCorrection)
+        );
+        assert_eq!(
+            parse_action("s:replacement"),
+            Some(MenuAction::OpenReplacement)
+        );
         assert_eq!(parse_action("s:langs"), Some(MenuAction::OpenLangs));
         assert_eq!(parse_action("s:menu"), Some(MenuAction::Root));
         assert_eq!(parse_action("s:flip"), Some(MenuAction::FlipAll));
@@ -701,30 +716,70 @@ mod tests {
     }
 
     #[test]
-    fn root_html_has_heading_table_and_callback_buttons() {
+    fn root_html_is_minimal_and_opens_submenus() {
         let html = root_html(&ChatSettings::default(), &sample_langs(), true);
         assert!(html.contains("<h1>"), "heading missing: {html}");
-        assert!(html.contains("<table compact>"), "compact table missing");
-        assert!(html.contains("<details>"), "explanations missing");
-        for data in ["s:onoff", "s:langs", "s:stats", "s:replace", "s:close"] {
+        assert!(!html.contains("<table"), "no state table on root: {html}");
+        assert!(
+            !html.contains("<details>"),
+            "no inline details on root: {html}"
+        );
+        for data in [
+            "s:correction",
+            "s:langs",
+            "s:replacement",
+            "s:stats",
+            "s:close",
+        ] {
             assert!(
                 html.contains(&format!("data=\"{data}\"")),
                 "button {data} missing: {html}"
             );
         }
+        // Toggles live in submenus now, not on the root.
+        assert!(!html.contains("data=\"s:onoff\""), "{html}");
+        assert!(!html.contains("data=\"s:replace\""), "{html}");
         assert!(html.contains("<tg-button-row align=\"center\">"));
     }
 
     #[test]
-    fn root_html_in_private_chat_shows_disabled_replace_button() {
+    fn root_html_in_private_chat_hides_replace_row() {
         let html = root_html(&ChatSettings::default(), &sample_langs(), false);
+        assert!(!html.contains("s:replacement"), "replace leaked: {html}");
+        assert!(!html.contains("s:replace"), "replace leaked: {html}");
+        assert!(!html.contains("disabled"), "no disabled clutter: {html}");
+    }
+
+    #[test]
+    fn correction_submenu_explains_and_toggles() {
+        let on = correction_html(true);
+        assert!(on.contains("/l"), "manual /l note missing: {on}");
+        assert!(on.contains("data=\"s:onoff\""), "toggle missing: {on}");
+        assert!(on.contains("data=\"s:menu\""), "back missing: {on}");
+        assert!(on.contains("Выключить"), "action label missing: {on}");
+        let off = correction_html(false);
+        assert!(off.contains("Включить"), "action label missing: {off}");
         assert!(
-            !html.contains("data=\"s:replace\""),
-            "replace toggle leaked: {html}"
+            off.contains("style=\"success\""),
+            "cta style missing: {off}"
+        );
+    }
+
+    #[test]
+    fn replacement_submenu_explains_and_toggles() {
+        let html = replacement_html(true);
+        assert!(
+            html.contains("администратора"),
+            "rights note missing: {html}"
         );
         assert!(
-            html.contains("<tg-button type=\"disabled\">"),
-            "disabled button missing: {html}"
+            html.contains("data=\"s:replace\""),
+            "toggle missing: {html}"
+        );
+        assert!(html.contains("data=\"s:menu\""), "back missing: {html}");
+        assert!(
+            !html.contains("data=\"s:close\""),
+            "no close in submenu: {html}"
         );
     }
 
@@ -736,6 +791,7 @@ mod tests {
         assert!(html.contains("style=\"success\""), "selected mark missing");
         assert!(html.contains("data=\"s:flip\""));
         assert!(html.contains("data=\"s:menu\""));
+        assert!(!html.contains("data=\"s:close\""), "no close in submenu");
     }
 
     #[test]
@@ -745,6 +801,7 @@ mod tests {
         assert!(html.contains("<table compact>"));
         assert!(html.contains("en-&gt;ru"), "pair not escaped: {html}");
         assert!(html.contains("data=\"s:menu\""));
+        assert!(!html.contains("data=\"s:close\""), "no close in submenu");
         let empty = stats_html(&[], 0, None);
         assert!(empty.contains("Пока пусто"));
     }
