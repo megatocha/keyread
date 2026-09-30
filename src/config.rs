@@ -21,10 +21,6 @@ pub struct Config {
     pub threshold_nats: f64,
     /// Port for the health/metrics HTTP server; 0 disables the server.
     pub health_port: u16,
-    /// Log filter (`info`, `keyread=debug`, …).
-    pub log_level: String,
-    /// Emit structured JSON logs (useful in container environments).
-    pub log_json: bool,
 }
 
 impl Config {
@@ -87,11 +83,6 @@ impl Config {
             .parse()
             .context("HEALTH_PORT must be a port number")?;
 
-        let log_level = get("LOG_LEVEL").unwrap_or_else(|| "info".into());
-        let log_json = get("LOG_FORMAT")
-            .map(|f| f.eq_ignore_ascii_case("json"))
-            .unwrap_or(false);
-
         Ok(Self {
             bot_token,
             db_path,
@@ -99,8 +90,6 @@ impl Config {
             reply_template,
             threshold_nats,
             health_port,
-            log_level,
-            log_json,
         })
     }
 }
@@ -130,7 +119,6 @@ mod tests {
         assert_eq!(cfg.reply_template, "🔄 {translation}");
         assert_eq!(cfg.threshold_nats, 1.0);
         assert_eq!(cfg.health_port, 8080);
-        assert!(!cfg.log_json);
     }
 
     #[test]
