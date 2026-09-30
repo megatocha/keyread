@@ -53,21 +53,27 @@ pub fn parse_command(text: &str, bot_username: Option<&str>) -> Option<Command> 
 
 /// Register the bot's command list in the Telegram UI.
 pub async fn set_my_commands(state: &AppState) {
-    let mk = |command: &str, description: &str| frankenstein::types::BotCommand {
-        command: command.to_string(),
-        description: description.to_string(),
-        is_ephemeral: None,
-    };
+    let mk =
+        |command: &str, description: &str, is_ephemeral: bool| frankenstein::types::BotCommand {
+            command: command.to_string(),
+            description: description.to_string(),
+            is_ephemeral: Some(is_ephemeral),
+        };
     let commands = vec![
-        mk("start", "что делает этот бот"),
-        mk("help", "справка"),
+        mk("start", "что делает этот бот", false),
+        mk("help", "справка", false),
         mk(
             "l",
             "перевести вручную: /l nt,y или ответьте /l на сообщение",
+            true,
         ),
-        mk("settings", "настройки чата (кнопки, только для админов)"),
-        mk("on", "включить исправление раскладки в этом чате"),
-        mk("off", "выключить исправление в этом чате"),
+        mk(
+            "settings",
+            "настройки чата (кнопки, только для админов)",
+            false,
+        ),
+        mk("on", "включить исправление раскладки в этом чате", false),
+        mk("off", "выключить исправление в этом чате", false),
     ];
     let params = frankenstein::methods::SetMyCommandsParams::builder()
         .commands(commands)

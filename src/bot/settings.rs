@@ -1,6 +1,6 @@
-//! Inline settings menu (UX design borrowed from the my_settlement bot:
-//! data-driven buttons like "🔎 Исправление: ✅", toggle-in-renderer,
-//! refresh via edit_message_text, toasts on callback answers).
+//! Rich settings menu (Bot API 10.1/10.3): headings, a compact state table,
+//! collapsible explanations and native in-message buttons with styles,
+//! sent via `sendRichMessage` and refreshed via `editMessageText`.
 //!
 //! Backend notes: callback actions are parsed into a typed enum, button
 //! presses are allowed to chat administrators only, and re-rendering is
@@ -8,14 +8,11 @@
 
 use frankenstein::methods::{
     AnswerCallbackQueryParams, DeleteMessageParams, EditMessageTextParams, GetChatMemberParams,
-    SendMessageParams,
+    SendRichMessageParams,
 };
-use frankenstein::types::{
-    Chat, ChatMember, InlineKeyboardButton, InlineKeyboardMarkup, ReplyMarkup, ReplyParameters,
-    User,
-};
+use frankenstein::rich_message::InputRichMessage;
+use frankenstein::types::{Chat, ChatMember, ReplyParameters, User};
 use frankenstein::AsyncTelegramApi;
-use frankenstein::ParseMode;
 use tracing::warn;
 
 use crate::layouts::Lang;
@@ -69,18 +66,31 @@ fn lang_selected(settings: &ChatSettings, lang: Lang) -> bool {
         .is_none_or(|langs| langs.contains(&lang))
 }
 
-fn button(text: &str, data: &str) -> InlineKeyboardButton {
-    InlineKeyboardButton::builder()
-        .text(text)
-        .callback_data(data)
-        .build()
+fn button_row(buttons: &str, align: &str) -> String {
+    format!("<tg-button-row align=\"{align}\">{buttons}</tg-button-row>")
 }
 
-fn keyboard(rows: Vec<Vec<InlineKeyboardButton>>) -> InlineKeyboardMarkup {
-    InlineKeyboardMarkup {
-        inline_keyboard: rows,
-        force_reply: None,
+fn callback_button(label: &str, data: &str, style: Option<&str>) -> String {
+    let label = escape_html(label);
+    match style {
+        Some(style) => format!(
+            "<tg-button type=\"callback_data\" style=\"{style}\" data=\"{data}\">{label}</tg-button>"
+        ),
+        None => format!("<tg-button type=\"callback_data\" data=\"{data}\">{label}</tg-button>"),
     }
+}
+
+fn disabled_button(label: &str) -> String {
+    format!(
+        "<tg-button type=\"disabled\">{}</tg-button>",
+        escape_html(label)
+    )
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn is_group_chat(chat: &Chat) -> bool {
@@ -90,8 +100,9 @@ fn is_group_chat(chat: &Chat) -> bool {
     )
 }
 
-/// Send a fresh settings menu as a reply (invoked by /settings or the
-/// "настройки" text alias).
+/// Send a fresh settings menu as a rich-message reply (invoked by /settings
+/// or the "настройки" text alias). Actions live in native in-message buttons
+/// (Bot API 10.3), details stay editable via `editMessageText`.
 pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>) {
     let settings = state
         .storage
@@ -99,12 +110,11 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>) {
         .await
         .unwrap_or_default();
     let is_group = is_group_chat(chat);
-    let (text, markup) = root_view(&settings, &state.cfg.enabled_langs, is_group);
-    let params = SendMessageParams::builder()
+    let html = root_html(&settings, &state.cfg.enabled_langs, is_group);
+    let rich_message = InputRichMessage::builder().html(html).build();
+    let params = SendRichMessageParams::builder()
         .chat_id(chat.id)
-        .text(text)
-        .parse_mode(ParseMode::Html)
-        .reply_markup(ReplyMarkup::InlineKeyboardMarkup(markup))
+        .rich_message(rich_message)
         .reply_parameters(ReplyParameters {
             message_id: reply_to,
             chat_id: None,
@@ -119,93 +129,142 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>) {
         })
         .disable_notification(true)
         .build();
-    if let Err(e) = state.api.send_message(&params).await {
-        warn!(error = %e, "failed to send settings menu");
+    if let Err(e) = state.api.send_rich_message(&params).await {
+        warn!(error = %e, "failed to send rich settings menu");
     }
 }
 
-fn root_view(
-    settings: &ChatSettings,
-    enabled: &[Lang],
-    is_group: bool,
-) -> (String, InlineKeyboardMarkup) {
+/// Root settings view as rich HTML: a compact state table (Bot API 10.3),
+/// collapsible explanations for each option, and native in-message buttons
+/// with styles and alignment (Bot API 10.3).
+fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> String {
     let on = settings.enabled;
     let replace = settings.replace_messages;
     let effective = effective_langs(settings, enabled);
     let label = langs_label(&effective, enabled);
-    let mut text = format!(
-        "⚙️ <b>Настройки</b>\n\n\
-         🔎 Исправление раскладки: {} <b>{}</b>\n\
-         🎯 Целевые языки: <b>{}</b>",
-        if on { "✅" } else { "☑️" },
-        if on {
-            "Включено"
-        } else {
-            "Выключено"
-        },
-        label,
+    let mut html = String::from("<h1>⚙️ Настройки</h1>");
+    html.push_str(
+        "<p>Здесь настраивается исправление раскладки в этом чате. \
+         Кнопки ниже переключают параметры сразу в сообщении.</p>",
     );
+    html.push_str("<table compact><caption>Текущее состояние</caption>");
+    html.push_str(&format!(
+        "<tr><td>🔎 Исправление</td><td><b>{}</b></td></tr>",
+        if on {
+            "Включено ✅"
+        } else {
+            "Выключено ☑️"
+        },
+    ));
+    html.push_str(&format!(
+        "<tr><td>🎯 Языки</td><td><b>{}</b></td></tr>",
+        escape_html(&label),
+    ));
     if is_group {
-        text.push_str(&format!(
-            "\n✂️ Замена сообщений: {} <b>{}</b>",
-            if replace { "✅" } else { "☑️" },
+        html.push_str(&format!(
+            "<tr><td>✂️ Замена</td><td><b>{}</b></td></tr>",
             if replace {
-                "Включена"
+                "Включена ✅"
             } else {
-                "Выключена"
+                "Выключена ☑️"
             },
         ));
     }
-    let mut rows = vec![
-        vec![button(
-            if on {
-                "🔎 Исправление: ✅"
-            } else {
-                "🔎 Исправление: ☑️"
-            },
-            "s:onoff",
-        )],
-        vec![button(format!("🎯 Языки: {label}").as_str(), "s:langs")],
-    ];
+    html.push_str("</table>");
+    html.push_str(
+        "<details><summary>🔎 Что делает исправление?</summary> \
+         Бот замечает сообщения, набранные в неверной раскладке \
+         (например, «z pfvtnbk» → «я заметил»), и тихо отвечает переводом. \
+         Выключается целиком для этого чата.</details>",
+    );
     if is_group {
-        rows.push(vec![button(
-            if replace {
-                "✂️ Замена сообщений: ✅"
-            } else {
-                "✂️ Замена сообщений: ☑️"
-            },
-            "s:replace",
-        )]);
+        html.push_str(
+            "<details><summary>✂️ Что делает замена сообщений?</summary> \
+             Вместо отдельного ответа бот удаляет сообщение с неверной раскладкой \
+             и публикует перевод от вашего имени — чат остаётся чистым. \
+             Нужны права администратора с удалением сообщений; \
+             автор получает одно тихое уведомление, которое можно отключить.</details>",
+        );
     }
-    rows.push(vec![button("📊 Статистика", "s:stats")]);
-    rows.push(vec![button("🗑 Закрыть", "s:close")]);
-    (text, keyboard(rows))
+    html.push_str(
+        "<details><summary>🎯 Зачем выбирать языки?</summary> \
+         Ограничение языков сужает поиск раскладки и убирает ложные срабатывания. \
+         По умолчанию переводятся все включённые языки; \
+         «Переключить всё» инвертирует выбор.</details>",
+    );
+    let on_label = if on {
+        "🔎 Исправление: ✅"
+    } else {
+        "🔎 Исправление: ☑️"
+    };
+    html.push_str(&button_row(
+        &callback_button(on_label, "s:onoff", on.then_some("success")),
+        "center",
+    ));
+    let langs_btn = callback_button(&format!("🎯 Языки: {label}"), "s:langs", Some("primary"));
+    let stats_btn = callback_button("📊 Статистика", "s:stats", Some("primary"));
+    html.push_str(&button_row(&format!("{langs_btn}{stats_btn}"), "center"));
+    if is_group {
+        let replace_label = if replace {
+            "✂️ Замена сообщений: ✅"
+        } else {
+            "✂️ Замена сообщений: ☑️"
+        };
+        html.push_str(&button_row(
+            &callback_button(replace_label, "s:replace", replace.then_some("success")),
+            "center",
+        ));
+    } else {
+        html.push_str("<p>Замена сообщений доступна только в группах.</p>");
+        html.push_str(&button_row(
+            &disabled_button("✂️ Замена: только в группах"),
+            "center",
+        ));
+    }
+    html.push_str(&button_row(
+        &callback_button("🗑 Закрыть", "s:close", Some("link")),
+        "center",
+    ));
+    html
 }
 
-/// The per-chat correction statistics view: total count, a per-layout-pair
-/// breakdown with inline bars, and when the last correction fired.
-fn stats_view(
-    stats: &[(String, i64)],
-    total: i64,
-    last_correction_at: Option<&str>,
-) -> (String, InlineKeyboardMarkup) {
-    let mut text = format!("📊 <b>Статистика чата</b>\nПодсказок всего: <b>{total}</b>");
+/// The per-chat correction statistics view as rich HTML: totals plus a
+/// compact per-layout-pair table with inline bars.
+fn stats_html(stats: &[(String, i64)], total: i64, last_correction_at: Option<&str>) -> String {
+    let mut html = String::from("<h2>📊 Статистика чата</h2>");
+    html.push_str(&format!("<p>Подсказок всего: <b>{total}</b></p>"));
     if let Some(last) = last_correction_at {
-        text.push_str(&format!("\nПоследняя: <b>{last}</b> UTC"));
+        html.push_str(&format!(
+            "<p>Последняя: <b>{} UTC</b></p>",
+            escape_html(last)
+        ));
     }
     if stats.is_empty() {
-        text.push_str(
-            "\n\nПока пусто — исправлю чью-нибудь раскладку, и здесь появится статистика.",
+        html.push_str(
+            "<p>Пока пусто — исправлю чью-нибудь раскладку, \
+             и здесь появится статистика.</p>",
         );
     } else {
         let max = stats.iter().map(|(_, c)| *c).max().unwrap_or(0);
-        text.push_str("\n\n<b>По направлениям:</b>");
+        html.push_str("<table compact><caption>По направлениям</caption>");
         for (pair, count) in stats {
-            text.push_str(&format!("\n{} {} <b>{count}</b>", pair, bar(*count, max),));
+            html.push_str(&format!(
+                "<tr><td><b>{}</b></td><td>{count}</td><td>{}</td></tr>",
+                escape_html(pair),
+                escape_html(&bar(*count, max)),
+            ));
         }
+        html.push_str("</table>");
     }
-    let markup = keyboard(vec![vec![button("↩️ Назад", "s:menu")]]);
-    (text, markup)
+    html.push_str(&button_row(
+        &format!(
+            "{}{}",
+            callback_button("↩️ Назад", "s:menu", Some("link")),
+            callback_button("🗑 Закрыть", "s:close", Some("link")),
+        ),
+        "center",
+    ));
+    html
 }
 
 /// A tiny inline bar for the stats view, scaled to the largest count.
@@ -217,57 +276,61 @@ fn bar(count: i64, max: i64) -> String {
     "█".repeat(width.min(10))
 }
 
-fn langs_view(settings: &ChatSettings, enabled: &[Lang]) -> (String, InlineKeyboardMarkup) {
-    let text = "🎯 <b>Целевые языки</b>\n\n\
-                В какие языки переводить в этом чате.\n\
-                «Переключить всё» инвертирует выбор целиком."
-        .to_string();
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
-    let mut row: Vec<InlineKeyboardButton> = Vec::new();
+fn langs_html(settings: &ChatSettings, enabled: &[Lang]) -> String {
+    let mut html = String::from("<h2>🎯 Целевые языки</h2>");
+    html.push_str(
+        "<p>В какие языки переводить в этом чате. \
+         «Переключить всё» инвертирует выбор целиком.</p>",
+    );
+    let mut row = String::new();
+    let mut in_row = 0;
     for lang in enabled {
-        let mark = if lang_selected(settings, *lang) {
-            "✅"
-        } else {
-            "▫️"
-        };
-        row.push(button(
-            format!("{mark} {}", lang_label(*lang)).as_str(),
-            format!("s:lang:{}", lang.code()).as_str(),
+        let selected = lang_selected(settings, *lang);
+        let mark = if selected { "✅" } else { "▫️" };
+        row.push_str(&callback_button(
+            &format!("{mark} {}", lang_label(*lang)),
+            &format!("s:lang:{}", lang.code()),
+            selected.then_some("success"),
         ));
-        if row.len() == 2 {
-            rows.push(std::mem::take(&mut row));
+        in_row += 1;
+        // Two language buttons per row keep the menu compact.
+        if in_row == 2 {
+            html.push_str(&button_row(&row, "center"));
+            row.clear();
+            in_row = 0;
         }
     }
     if !row.is_empty() {
-        rows.push(row);
+        html.push_str(&button_row(&row, "center"));
     }
-    rows.push(vec![
-        button("↩️ Назад", "s:menu"),
-        button("🔀 Переключить всё", "s:flip"),
-    ]);
-    (text, keyboard(rows))
+    html.push_str(&button_row(
+        &format!(
+            "{}{}",
+            callback_button("↩️ Назад", "s:menu", Some("link")),
+            callback_button("🔀 Переключить всё", "s:flip", Some("primary")),
+        ),
+        "center",
+    ));
+    html.push_str(&button_row(
+        &callback_button("🗑 Закрыть", "s:close", Some("link")),
+        "center",
+    ));
+    html
 }
 
-/// Edit the settings menu message in place. Editing with identical content
-/// is a normal outcome, not an error.
-async fn refresh(
-    state: &AppState,
-    chat_id: i64,
-    message_id: i32,
-    text: String,
-    markup: InlineKeyboardMarkup,
-) {
+/// Edit the rich settings menu in place via `editMessageText` with a new
+/// `rich_message`. Editing with identical content is a normal outcome.
+async fn refresh(state: &AppState, chat_id: i64, message_id: i32, html: String) {
+    let rich_message = InputRichMessage::builder().html(html).build();
     let params = EditMessageTextParams::builder()
         .chat_id(chat_id)
         .message_id(message_id)
-        .text(text)
-        .parse_mode(ParseMode::Html)
-        .reply_markup(markup)
+        .rich_message(rich_message)
         .build();
     if let Err(e) = state.api.edit_message_text(&params).await {
         // Editing with identical content is a normal outcome, not an error.
         if !e.to_string().contains("message is not modified") {
-            warn!(error = %e, "failed to refresh settings menu");
+            warn!(error = %e, "failed to refresh rich settings menu");
         }
     }
 }
@@ -361,8 +424,8 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 .chat_settings(chat_id)
                 .await
                 .unwrap_or_default();
-            let (text, markup) = root_view(&settings, &enabled_langs, is_group_chat(&message.chat));
-            refresh(state, chat_id, menu_message_id, text, markup).await;
+            let html = root_html(&settings, &enabled_langs, is_group_chat(&message.chat));
+            refresh(state, chat_id, menu_message_id, html).await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(format!(
@@ -389,8 +452,8 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 .chat_settings(chat_id)
                 .await
                 .unwrap_or_default();
-            let (text, markup) = root_view(&settings, &enabled_langs, is_group_chat(&message.chat));
-            refresh(state, chat_id, menu_message_id, text, markup).await;
+            let html = root_html(&settings, &enabled_langs, is_group_chat(&message.chat));
+            refresh(state, chat_id, menu_message_id, html).await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(format!(
@@ -408,20 +471,20 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
         }
         MenuAction::Stats => {
             let stats = state.storage.pair_stats(chat_id).await.unwrap_or_default();
-            let (text, markup) = stats_view(
+            let html = stats_html(
                 &stats,
                 settings.corrections,
                 settings.last_correction_at.as_deref(),
             );
-            refresh(state, chat_id, menu_message_id, text, markup).await;
+            refresh(state, chat_id, menu_message_id, html).await;
         }
         MenuAction::OpenLangs | MenuAction::Root => {
-            let (text, markup) = if action == MenuAction::Root {
-                root_view(&settings, &enabled_langs, is_group_chat(&message.chat))
+            let html = if action == MenuAction::Root {
+                root_html(&settings, &enabled_langs, is_group_chat(&message.chat))
             } else {
-                langs_view(&settings, &enabled_langs)
+                langs_html(&settings, &enabled_langs)
             };
-            refresh(state, chat_id, menu_message_id, text, markup).await;
+            refresh(state, chat_id, menu_message_id, html).await;
         }
         MenuAction::ToggleLang(lang) => {
             let (settings, toast) =
@@ -432,8 +495,8 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                         return;
                     }
                 };
-            let (text, markup) = langs_view(&settings, &enabled_langs);
-            refresh(state, chat_id, menu_message_id, text, markup).await;
+            let html = langs_html(&settings, &enabled_langs);
+            refresh(state, chat_id, menu_message_id, html).await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(toast)
@@ -469,8 +532,8 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 .chat_settings(chat_id)
                 .await
                 .unwrap_or_default();
-            let (text, markup) = langs_view(&settings, &enabled_langs);
-            refresh(state, chat_id, menu_message_id, text, markup).await;
+            let html = langs_html(&settings, &enabled_langs);
+            refresh(state, chat_id, menu_message_id, html).await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(match &settings.langs {
@@ -631,5 +694,63 @@ mod tests {
         assert_eq!(parse_action("s:unknown"), None);
         assert_eq!(parse_action("s:lang"), None);
         assert_eq!(parse_action(""), None);
+    }
+
+    fn sample_langs() -> Vec<Lang> {
+        vec![Lang::En, Lang::Ru]
+    }
+
+    #[test]
+    fn root_html_has_heading_table_and_callback_buttons() {
+        let html = root_html(&ChatSettings::default(), &sample_langs(), true);
+        assert!(html.contains("<h1>"), "heading missing: {html}");
+        assert!(html.contains("<table compact>"), "compact table missing");
+        assert!(html.contains("<details>"), "explanations missing");
+        for data in ["s:onoff", "s:langs", "s:stats", "s:replace", "s:close"] {
+            assert!(
+                html.contains(&format!("data=\"{data}\"")),
+                "button {data} missing: {html}"
+            );
+        }
+        assert!(html.contains("<tg-button-row align=\"center\">"));
+    }
+
+    #[test]
+    fn root_html_in_private_chat_shows_disabled_replace_button() {
+        let html = root_html(&ChatSettings::default(), &sample_langs(), false);
+        assert!(
+            !html.contains("data=\"s:replace\""),
+            "replace toggle leaked: {html}"
+        );
+        assert!(
+            html.contains("<tg-button type=\"disabled\">"),
+            "disabled button missing: {html}"
+        );
+    }
+
+    #[test]
+    fn langs_html_has_per_lang_callbacks_and_success_marks() {
+        let html = langs_html(&ChatSettings::default(), &sample_langs());
+        assert!(html.contains("data=\"s:lang:en\""));
+        assert!(html.contains("data=\"s:lang:ru\""));
+        assert!(html.contains("style=\"success\""), "selected mark missing");
+        assert!(html.contains("data=\"s:flip\""));
+        assert!(html.contains("data=\"s:menu\""));
+    }
+
+    #[test]
+    fn stats_html_renders_compact_table_and_back_button() {
+        let stats = vec![("en->ru".to_string(), 3), ("ru->en".to_string(), 1)];
+        let html = stats_html(&stats, 4, Some("2026-09-30 10:00:00"));
+        assert!(html.contains("<table compact>"));
+        assert!(html.contains("en-&gt;ru"), "pair not escaped: {html}");
+        assert!(html.contains("data=\"s:menu\""));
+        let empty = stats_html(&[], 0, None);
+        assert!(empty.contains("Пока пусто"));
+    }
+
+    #[test]
+    fn escape_html_escapes_markup() {
+        assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
     }
 }

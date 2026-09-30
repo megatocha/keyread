@@ -7,8 +7,8 @@ use frankenstein::methods::{
     SendMessageParams,
 };
 use frankenstein::types::{
-    EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions,
-    Message, ReplyMarkup, ReplyParameters, User,
+    Chat, ChatType, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup,
+    LinkPreviewOptions, Message, ReplyMarkup, ReplyParameters, User,
 };
 use frankenstein::{AsyncTelegramApi, ParseMode};
 use tracing::{info, warn};
@@ -44,7 +44,6 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
     }
     let answer = match cmd {
         Command::Start | Command::Help => Ok(help_text()),
-        Command::Settings => unreachable!("handled above"),
         Command::On | Command::Off => {
             // /on and /off change chat settings — administrators only.
             if !can_change_settings(state, msg).await {
@@ -64,7 +63,25 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
                 }
             }
         }
-        Command::L(args) => handle_l(state, msg, args.trim()).await,
+        Command::L(args) => {
+            let text = match handle_l(state, msg, args.trim()).await {
+                Ok(text) | Err(text) => text,
+            };
+            // In groups the /l answer is ephemeral — visible only to the
+            // invoker, so manual lookups don't spam the chat.
+            if is_group(&msg.chat) {
+                if let Some(user) = msg.from.as_deref() {
+                    if send_ephemeral(state, msg.chat.id, user.id, &text)
+                        .await
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+            }
+            Ok(text)
+        }
+        Command::Settings => unreachable!("handled above"),
     };
     let text = match answer {
         Ok(text) | Err(text) => text,
@@ -228,6 +245,21 @@ pub async fn message(state: &AppState, msg: &Message) {
     record(state, msg.chat.id, &pair).await;
 }
 
+fn is_group(chat: &Chat) -> bool {
+    matches!(chat.type_field, ChatType::Group | ChatType::Supergroup)
+}
+
+/// Plain chat message (used for command answers).
+async fn answer(state: &AppState, chat_id: i64, text: &str) {
+    let params = SendMessageParams::builder()
+        .chat_id(chat_id)
+        .text(text.to_string())
+        .build();
+    if let Err(e) = state.api.send_message(&params).await {
+        warn!(error = %e, "failed to send message");
+    }
+}
+
 async fn record(state: &AppState, chat_id: i64, pair: &str) {
     state
         .metrics
@@ -310,6 +342,9 @@ async fn send_replacement_notification(state: &AppState, chat_id: i64, user_id: 
                 Это значит, что ваше сообщение удалено, но переведено ботом. \
                 Администратор чата может отключить эту функцию в настройках.";
     let ephemeral_id = send_ephemeral(state, chat_id, user_id, text).await;
+    let Ok(ephemeral_id) = ephemeral_id else {
+        return;
+    };
     let Some(ephemeral_id) = ephemeral_id else {
         return;
     };
@@ -339,13 +374,20 @@ async fn send_delete_failed_notice(state: &AppState, chat_id: i64, user_id: u64)
     let text = "⚠️ Включен режим замены, но я не могу удалять сообщения: \
                 сделайте меня администратором с правом удаления — \
                 или отключите замену в /settings.";
-    send_ephemeral(state, chat_id, user_id, text).await;
+    if let Err(e) = send_ephemeral(state, chat_id, user_id, text).await {
+        warn!(error = %e, "failed to send ephemeral notice");
+    }
 }
 
 /// Send an ephemeral group message (visible only to `user_id`) with a
 /// "don't notify again" mute button. Returns the assigned ephemeral message
 /// id, if Telegram reported one.
-async fn send_ephemeral(state: &AppState, chat_id: i64, user_id: u64, text: &str) -> Option<i32> {
+async fn send_ephemeral(
+    state: &AppState,
+    chat_id: i64,
+    user_id: u64,
+    text: &str,
+) -> Result<Option<i32>, frankenstein::Error> {
     let button = InlineKeyboardButton::builder()
         .text("Не уведомлять снова")
         .callback_data(format!("mute:{chat_id}:{user_id}"))
@@ -364,10 +406,10 @@ async fn send_ephemeral(state: &AppState, chat_id: i64, user_id: u64, text: &str
         })
         .build();
     match state.api.send_message(&params).await {
-        Ok(resp) => resp.result.ephemeral_message_id,
+        Ok(resp) => Ok(resp.result.ephemeral_message_id),
         Err(e) => {
-            warn!(error = %e, "failed to send replacement notification");
-            None
+            warn!(error = %e, "failed to send ephemeral message");
+            Err(e)
         }
     }
 }
