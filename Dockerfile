@@ -7,17 +7,23 @@ WORKDIR /build
 # libsqlite3-sys compiles bundled SQLite from C sources.
 RUN apk add --no-cache musl-dev
 
-# Dependency layer: build with a stub main so dependency artifacts cache.
+# Dependency layer: build with a stub main so dependency artifacts are
+# compiled once and reused from the BuildKit cache (registry + target are
+# cache mounts, so they survive COPY invalidations and keep no bulk in
+# image layers).
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir src && echo "fn main() {}" > src/main.rs \
-    && cargo build --release --locked \
-    && rm -rf target/release/deps/keyread* target/release/keyread*
+RUN mkdir -p src && echo "fn main() {}" > src/main.rs
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    cargo build --release --locked
 
-# Application layer.
+# Application layer: only the bot crate itself recompiles here.
 COPY src src
 COPY dictionaries dictionaries
 COPY migrations migrations
-RUN touch src/main.rs \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    touch src/main.rs \
     && cargo build --release --locked \
     && cp target/release/keyread /usr/local/bin/keyread
 

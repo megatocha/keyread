@@ -38,6 +38,8 @@ anyhow = "1"
 thiserror = "2"
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
+# No LTO / single codegen unit on purpose: thin LTO + codegen-units = 1
+# made the final Docker build step take minutes (single-threaded codegen
+# plus link-time optimization over tokio/reqwest/sqlx/axum) for no
+# meaningful gain in a bot. `strip` alone keeps the binary small.
 strip = true
