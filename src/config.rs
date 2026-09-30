@@ -75,7 +75,7 @@ impl Config {
         }
 
         let threshold_nats: f64 = get("CONFIDENCE_THRESHOLD")
-            .unwrap_or_else(|| "1.5".into())
+            .unwrap_or_else(|| "1.0".into())
             .parse()
             .context("CONFIDENCE_THRESHOLD must be a number")?;
         if !threshold_nats.is_finite() || threshold_nats < 0.0 {
@@ -128,7 +128,7 @@ mod tests {
         let cfg = Config::parse(vars(&[("BOT_TOKEN", "t")])).unwrap();
         assert_eq!(cfg.enabled_langs, ALL_LANGS.to_vec());
         assert_eq!(cfg.reply_template, "🔄 {translation}");
-        assert_eq!(cfg.threshold_nats, 1.5);
+        assert_eq!(cfg.threshold_nats, 1.0);
         assert_eq!(cfg.health_port, 8080);
         assert!(!cfg.log_json);
     }

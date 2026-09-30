@@ -2,58 +2,56 @@
 
 use std::sync::atomic::Ordering;
 
-use teloxide::prelude::*;
-use teloxide::types::{ChatKind, LinkPreviewOptions, ParseMode, ReplyParameters, User};
-use teloxide::utils::command::BotCommands;
+use frankenstein::methods::{
+    AnswerCallbackQueryParams, DeleteMessageParams, EditEphemeralMessageReplyMarkupParams,
+    SendMessageParams,
+};
+use frankenstein::types::{
+    EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions,
+    Message, ReplyMarkup, ReplyParameters, User,
+};
+use frankenstein::{AsyncTelegramApi, ParseMode};
 use tracing::{info, warn};
 
 use crate::layouts::Lang;
 use crate::state::AppState;
 
-use super::ThrottledBot;
+use super::commands::{self, Command};
 
 /// Max reply length with a safety margin for the template (Telegram limit
 /// is 4096).
 const MAX_REPLY_CHARS: usize = 4000;
 
-#[derive(BotCommands, Clone)]
-#[command(rename_rule = "lowercase", description = "Команды:")]
-pub enum Command {
-    #[command(description = "что делает этот бот")]
-    Start,
-    #[command(description = "справка")]
-    Help,
-    #[command(description = "настройки этого чата")]
-    Settings,
-    #[command(description = "включить исправление раскладки в этом чате")]
-    On,
-    #[command(description = "выключить исправление в этом чате")]
-    Off,
-    #[command(description = "перевести вручную: /l nt,y или ответьте /l на сообщение")]
-    L(String),
+pub async fn update(state: &AppState, msg: &Message) {
+    // Slash commands first; everything else goes through the analysis flow
+    // (its prefilter drops '/'-prefixed text anyway).
+    if let Some(cmd) = commands::parse_command(
+        &msg.text.clone().unwrap_or_default(),
+        state.bot_username.as_deref(),
+    ) {
+        command(state, msg, cmd).await;
+        return;
+    }
+    message(state, msg).await;
 }
 
-pub async fn command(
-    bot: ThrottledBot,
-    state: AppState,
-    msg: Message,
-    cmd: Command,
-) -> ResponseResult<()> {
+pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
     state.metrics.commands.fetch_add(1, Ordering::Relaxed);
     let chat_id = msg.chat.id;
     if let Command::Settings = cmd {
-        return crate::bot::settings::send_menu(bot, state, &msg.chat, Some(msg.id)).await;
+        super::settings::send_menu(state, &msg.chat, Some(msg.message_id)).await;
+        return;
     }
     let answer = match cmd {
         Command::Start | Command::Help => Ok(help_text()),
         Command::Settings => unreachable!("handled above"),
         Command::On | Command::Off => {
             // /on and /off change chat settings — administrators only.
-            if !can_change_settings(&bot, &msg).await {
+            if !can_change_settings(state, msg).await {
                 Ok("⚠️ Настройки может изменить только администратор.".into())
             } else {
                 let on = matches!(cmd, Command::On);
-                match state.storage.set_enabled(chat_id.0, on).await {
+                match state.storage.set_enabled(chat_id, on).await {
                     Ok(()) => Ok(if on {
                         "✅ Включено: буду подсказывать переводы раскладки в этом чате.".into()
                     } else {
@@ -66,34 +64,39 @@ pub async fn command(
                 }
             }
         }
-        Command::L(args) => handle_l(&state, &msg, args.trim()).await,
+        Command::L(args) => handle_l(state, msg, args.trim()).await,
     };
     let text = match answer {
         Ok(text) | Err(text) => text,
     };
-    bot.send_message(chat_id, text).await?;
-    Ok(())
+    let params = SendMessageParams::builder()
+        .chat_id(chat_id)
+        .text(text)
+        .build();
+    if let Err(e) = state.api.send_message(&params).await {
+        warn!(error = %e, "failed to send command answer");
+    }
 }
 
 /// `/l` manual translation: text after the command, or — when the command is
 /// a reply — the replied-to message.
 async fn handle_l(state: &AppState, msg: &Message, args: &str) -> Result<String, String> {
     if !args.is_empty() {
-        return Ok(handle_forced(state, msg.chat.id.0, args).await);
+        return Ok(handle_forced(state, msg.chat.id, args).await);
     }
-    let Some(replied) = msg.reply_to_message() else {
+    let Some(replied) = msg.reply_to_message.as_deref() else {
         return Ok("Укажите текст после /l или ответьте командой /l на сообщение.".into());
     };
-    let Some(text) = replied.text().or_else(|| replied.caption()) else {
+    let Some(text) = replied.text.clone().or_else(|| replied.caption.clone()) else {
         return Ok("↩️ Отвечайте на текстовое сообщение или фото с подписью.".into());
     };
-    Ok(handle_forced(state, msg.chat.id.0, text).await)
+    Ok(handle_forced(state, msg.chat.id, &text).await)
 }
 
 /// Whether the command invoker may change chat settings.
-async fn can_change_settings(bot: &ThrottledBot, msg: &Message) -> bool {
-    match msg.from.as_ref() {
-        Some(user) => crate::bot::settings::can_manage_settings(bot, &msg.chat, user).await,
+async fn can_change_settings(state: &AppState, msg: &Message) -> bool {
+    match msg.from.as_deref() {
+        Some(user) => super::settings::can_manage_settings(state, &msg.chat, user).await,
         None => false,
     }
 }
@@ -124,47 +127,48 @@ async fn handle_forced(state: &AppState, chat_id: i64, args: &str) -> String {
     }
 }
 
-pub async fn message(bot: ThrottledBot, state: AppState, msg: Message) -> ResponseResult<()> {
+pub async fn message(state: &AppState, msg: &Message) {
     state.metrics.messages_seen.fetch_add(1, Ordering::Relaxed);
-    let Some(from) = msg.from.as_ref() else {
-        return Ok(());
+    let Some(from) = msg.from.as_deref() else {
+        return;
     };
     if from.is_bot {
-        return Ok(());
+        return;
     }
-    let Some(text) = msg.text().or_else(|| msg.caption()) else {
-        return Ok(());
+    let Some(text) = msg.text.clone().or_else(|| msg.caption.clone()) else {
+        return;
     };
 
     // Plain-text alias for the settings menu (a word like "настройки" can
     // never be a layout slip, so it is safe to intercept here).
-    if msg.text().is_some_and(|t| {
+    if msg.text.as_deref().is_some_and(|t| {
         let t = t.trim();
         t == "настройки" || t.eq_ignore_ascii_case("settings")
     }) {
-        return crate::bot::settings::send_menu(bot, state, &msg.chat, Some(msg.id)).await;
+        super::settings::send_menu(state, &msg.chat, Some(msg.message_id)).await;
+        return;
     }
 
-    let settings = match state.storage.chat_settings(msg.chat.id.0).await {
+    let settings = match state.storage.chat_settings(msg.chat.id).await {
         Ok(s) => s,
         Err(e) => {
             warn!(error = %e, "chat_settings failed; skipping message");
-            return Ok(());
+            return;
         }
     };
     if !settings.enabled {
-        return Ok(());
+        return;
     }
 
     state
         .metrics
         .messages_analyzed
         .fetch_add(1, Ordering::Relaxed);
-    let Some(correction) = state.engine.analyze(text, settings.langs.as_deref()) else {
-        return Ok(());
+    let Some(correction) = state.engine.analyze(&text, settings.langs.as_deref()) else {
+        return;
     };
     info!(
-        chat = %msg.chat.id,
+        chat = msg.chat.id,
         pair = %format!("{}->{}", correction.active, correction.lang),
         "layout slip detected"
     );
@@ -174,119 +178,164 @@ pub async fn message(bot: ThrottledBot, state: AppState, msg: Message) -> Respon
 
     // Replacement mode: delete the wrong-layout message and post the
     // translation instead. Requires the bot to have delete rights, so it
-    // only applies to public (group) chats; everything else falls back to a
-    // plain silent correction.
-    let replace = settings.replace_messages && matches!(msg.chat.kind, ChatKind::Public(_));
+    // only applies to group/supergroup chats (not private chats or
+    // channels); everything else falls back to a plain silent correction.
+    let replace = settings.replace_messages
+        && matches!(
+            msg.chat.type_field,
+            frankenstein::types::ChatType::Group | frankenstein::types::ChatType::Supergroup
+        );
     if replace {
-        match bot.delete_message(msg.chat.id, msg.id).await {
+        match state
+            .api
+            .delete_message(
+                &DeleteMessageParams::builder()
+                    .chat_id(msg.chat.id)
+                    .message_id(msg.message_id)
+                    .build(),
+            )
+            .await
+        {
             Ok(_) => {
-                send_replacement(&bot, &msg, &reply).await;
-                if let Some(user) = msg.from.as_ref() {
-                    if !state
-                        .storage
-                        .is_replacement_muted(msg.chat.id.0, user.id.0)
-                        .await
-                    {
-                        send_replacement_notification(&state, msg.chat.id, user.id.0).await;
-                    }
+                send_replacement(state, msg, from, &reply).await;
+                if !state
+                    .storage
+                    .is_replacement_muted(msg.chat.id, from.id)
+                    .await
+                {
+                    send_replacement_notification(state, msg.chat.id, from.id).await;
                 }
-                state
-                    .metrics
-                    .corrections_sent
-                    .fetch_add(1, Ordering::Relaxed);
-                state.metrics.note_correction_pair(&pair);
-                if let Err(e) = state.storage.bump_corrections(msg.chat.id.0, &pair).await {
-                    warn!(error = %e, "bump_corrections failed");
-                }
-                return Ok(());
+                record(state, msg.chat.id, &pair).await;
+                return;
             }
             Err(e) => {
                 // Most often the bot is not an admin with delete rights —
                 // tell the author (visible only to them) and fall back to a
                 // plain silent correction.
-                warn!(error = %e, chat = %msg.chat.id, "cannot delete message for replacement");
-                if let Some(user) = msg.from.as_ref() {
-                    if !state
-                        .storage
-                        .is_replacement_muted(msg.chat.id.0, user.id.0)
-                        .await
-                    {
-                        send_delete_failed_notice(&state, msg.chat.id, user.id.0).await;
-                    }
+                warn!(error = %e, chat = msg.chat.id, "cannot delete message for replacement");
+                if !state
+                    .storage
+                    .is_replacement_muted(msg.chat.id, from.id)
+                    .await
+                {
+                    send_delete_failed_notice(state, msg.chat.id, from.id).await;
                 }
             }
         }
     }
 
-    match bot
-        .send_message(msg.chat.id, reply)
+    send_correction(state, msg.chat.id, &reply).await;
+    record(state, msg.chat.id, &pair).await;
+}
+
+async fn record(state: &AppState, chat_id: i64, pair: &str) {
+    state
+        .metrics
+        .corrections_sent
+        .fetch_add(1, Ordering::Relaxed);
+    state.metrics.note_correction_pair(pair);
+    if let Err(e) = state.storage.bump_corrections(chat_id, pair).await {
+        warn!(error = %e, "bump_corrections failed");
+    }
+}
+
+/// Plain silent correction: no preview, no notification.
+async fn send_correction(state: &AppState, chat_id: i64, reply: &str) {
+    let params = SendMessageParams::builder()
+        .chat_id(chat_id)
+        .text(reply.to_string())
         .disable_notification(true)
         .link_preview_options(LinkPreviewOptions {
-            is_disabled: true,
+            is_disabled: Some(true),
             url: None,
-            prefer_large_media: false,
-            prefer_small_media: false,
-            show_above_text: false,
+            prefer_large_media: None,
+            prefer_small_media: None,
+            show_above_text: None,
         })
-        .await
-    {
-        Ok(_) => {
-            state
-                .metrics
-                .corrections_sent
-                .fetch_add(1, Ordering::Relaxed);
-            state.metrics.note_correction_pair(&pair);
-            if let Err(e) = state.storage.bump_corrections(msg.chat.id.0, &pair).await {
-                warn!(error = %e, "bump_corrections failed");
-            }
-        }
-        Err(e) => {
-            warn!(error = %e, "failed to send correction");
-            state.metrics.send_errors.fetch_add(1, Ordering::Relaxed);
-        }
+        .build();
+    if let Err(e) = state.api.send_message(&params).await {
+        warn!(error = %e, "failed to send correction");
+        state.metrics.send_errors.fetch_add(1, Ordering::Relaxed);
     }
-    Ok(())
 }
 
 /// The public replacement message: bold sender name linked to their account
 /// (no @tag), followed by the translation. If the original message was a
 /// reply, the replacement replies to the same parent message.
-async fn send_replacement(bot: &ThrottledBot, msg: &Message, translation: &str) {
-    let text = match msg.from.as_ref() {
-        Some(user) => {
-            let name = escape_html(&full_name(user));
-            format!(
-                "<b><a href=\"tg://user?id={}\">{}</a>:</b> {}",
-                user.id.0, name, translation
-            )
-        }
-        None => translation.to_string(),
-    };
-    let mut request = bot
-        .send_message(msg.chat.id, text)
-        .parse_mode(ParseMode::Html);
-    if let Some(replied) = msg.reply_to_message() {
-        request = request.reply_parameters(ReplyParameters::new(replied.id));
+async fn send_replacement(state: &AppState, msg: &Message, from: &User, translation: &str) {
+    let name = escape_html(&full_name(from));
+    let text = format!(
+        "<b><a href=\"tg://user?id={}\">{}</a>:</b> {}",
+        from.id,
+        name,
+        escape_html(translation),
+    );
+    let mut params = SendMessageParams::builder()
+        .chat_id(msg.chat.id)
+        .text(text)
+        .parse_mode(ParseMode::Html)
+        .link_preview_options(LinkPreviewOptions {
+            is_disabled: Some(true),
+            url: None,
+            prefer_large_media: None,
+            prefer_small_media: None,
+            show_above_text: None,
+        })
+        .build();
+    if let Some(replied) = msg.reply_to_message.as_deref() {
+        params.reply_parameters = Some(ReplyParameters {
+            message_id: Some(replied.message_id),
+            chat_id: None,
+            ephemeral_message_id: None,
+            allow_sending_without_reply: Some(true),
+            quote: None,
+            quote_parse_mode: None,
+            quote_entities: None,
+            quote_position: None,
+            checklist_task_id: None,
+            poll_option_id: None,
+        });
     }
-    if let Err(e) = request.await {
+    if let Err(e) = state.api.send_message(&params).await {
         warn!(error = %e, "failed to send replacement message");
     }
 }
 
 /// The private (visible only to the author) notification about replacement
-/// mode, with a "don't notify again" button. Sent as an ephemeral group
-/// message via the raw Bot API 10.3 call (not yet typed in teloxide): the
-/// regular `sendMessage` with `ephemeral_message_parameters`.
-async fn send_replacement_notification(state: &AppState, chat_id: ChatId, user_id: u64) {
+/// mode, with a "don't notify again" button — an ephemeral group message
+/// (Bot API 10.3). Returns the assigned ephemeral message id, if any, so the
+/// mute callback can delete this exact message.
+async fn send_replacement_notification(state: &AppState, chat_id: i64, user_id: u64) {
     let text = "В этом чате включен режим перевода с заменой сообщений. \
                 Это значит, что ваше сообщение удалено, но переведено ботом. \
                 Администратор чата может отключить эту функцию в настройках.";
-    send_ephemeral(state, chat_id, user_id, text).await;
+    let ephemeral_id = send_ephemeral(state, chat_id, user_id, text).await;
+    let Some(ephemeral_id) = ephemeral_id else {
+        return;
+    };
+    // Patch the button so the callback carries the ephemeral id needed for
+    // `deleteEphemeralMessage`.
+    let button = InlineKeyboardButton::builder()
+        .text("Не уведомлять снова")
+        .callback_data(format!("mute:{chat_id}:{user_id}:{ephemeral_id}"))
+        .build();
+    let params = EditEphemeralMessageReplyMarkupParams::builder()
+        .chat_id(chat_id)
+        .receiver_user_id(user_id)
+        .ephemeral_message_id(ephemeral_id)
+        .reply_markup(InlineKeyboardMarkup {
+            inline_keyboard: vec![vec![button]],
+            force_reply: None,
+        })
+        .build();
+    if let Err(e) = state.api.edit_ephemeral_message_reply_markup(&params).await {
+        warn!(error = %e, "failed to patch mute button");
+    }
 }
 
 /// Ephemeral warning shown only to the author when the message could not be
 /// deleted (the bot is missing admin/delete rights).
-async fn send_delete_failed_notice(state: &AppState, chat_id: ChatId, user_id: u64) {
+async fn send_delete_failed_notice(state: &AppState, chat_id: i64, user_id: u64) {
     let text = "⚠️ Включен режим замены, но я не могу удалять сообщения: \
                 сделайте меня администратором с правом удаления — \
                 или отключите замену в /settings.";
@@ -294,122 +343,45 @@ async fn send_delete_failed_notice(state: &AppState, chat_id: ChatId, user_id: u
 }
 
 /// Send an ephemeral group message (visible only to `user_id`) with a
-/// "don't notify again" mute button. Raw Bot API 10.3 call via the plain bot
-/// client (not yet typed in teloxide).
-///
-/// The `ephemeral_message_id` assigned by Telegram is embedded into the
-/// button (`mute:{chat}:{user}:{ephemeral_id}`) via
-/// `editEphemeralMessageReplyMarkup`, so the mute callback can delete this
-/// exact message with `deleteEphemeralMessage` (a regular `deleteMessage`
-/// does NOT work for ephemeral messages: their `message_id` is 0).
-async fn send_ephemeral(state: &AppState, chat_id: ChatId, user_id: u64, text: &str) {
-    let payload = serde_json::json!({
-        "chat_id": chat_id.0,
-        "text": text,
-        "reply_markup": { "inline_keyboard": [[ {
-            "text": "Не уведомлять снова",
-            "callback_data": format!("mute:{chat_id}:{user_id}"),
-        } ]]},
-        "ephemeral_message_parameters": { "receiver_user_id": user_id },
-    });
-    let base = format!("https://api.telegram.org/bot{}", state.cfg.bot_token);
-    let sent = state
-        .raw_bot
-        .client()
-        .post(format!("{base}/sendMessage"))
-        .header("content-type", "application/json")
-        .body(serde_json::to_vec(&payload).unwrap_or_default())
-        .send()
-        .await;
-    let resp = match sent {
-        Ok(resp) => resp,
+/// "don't notify again" mute button. Returns the assigned ephemeral message
+/// id, if Telegram reported one.
+async fn send_ephemeral(state: &AppState, chat_id: i64, user_id: u64, text: &str) -> Option<i32> {
+    let button = InlineKeyboardButton::builder()
+        .text("Не уведомлять снова")
+        .callback_data(format!("mute:{chat_id}:{user_id}"))
+        .build();
+    let params = SendMessageParams::builder()
+        .chat_id(chat_id)
+        .text(text.to_string())
+        .reply_markup(ReplyMarkup::InlineKeyboardMarkup(InlineKeyboardMarkup {
+            inline_keyboard: vec![vec![button]],
+            force_reply: None,
+        }))
+        .ephemeral_message_parameters(EphemeralMessageParameters {
+            receiver_user_id: user_id,
+            callback_query_id: None,
+            replace_callback_query_message: None,
+        })
+        .build();
+    match state.api.send_message(&params).await {
+        Ok(resp) => resp.result.ephemeral_message_id,
         Err(e) => {
             warn!(error = %e, "failed to send replacement notification");
-            return;
+            None
         }
-    };
-    if !resp.status().is_success() {
-        warn!(status = %resp.status(), "replacement notification rejected");
-        return;
-    }
-    let body: serde_json::Value = match resp.json().await {
-        Ok(v) => v,
-        Err(e) => {
-            warn!(error = %e, "failed to parse sendMessage response");
-            return;
-        }
-    };
-    let ephemeral_id = body
-        .get("result")
-        .and_then(|r| r.get("ephemeral_message_id"))
-        .and_then(|v| v.as_i64());
-    let Some(ephemeral_id) = ephemeral_id else {
-        return;
-    };
-    // Patch the button so the callback carries the ephemeral id needed for
-    // `deleteEphemeralMessage`.
-    let edit_payload = serde_json::json!({
-        "chat_id": chat_id.0,
-        "receiver_user_id": user_id,
-        "ephemeral_message_id": ephemeral_id,
-        "reply_markup": { "inline_keyboard": [[ {
-            "text": "Не уведомлять снова",
-            "callback_data": format!("mute:{chat_id}:{user_id}:{ephemeral_id}"),
-        } ]]},
-    });
-    match state
-        .raw_bot
-        .client()
-        .post(format!("{base}/editEphemeralMessageReplyMarkup"))
-        .header("content-type", "application/json")
-        .body(serde_json::to_vec(&edit_payload).unwrap_or_default())
-        .send()
-        .await
-    {
-        Ok(resp) if resp.status().is_success() => {}
-        Ok(resp) => warn!(
-            status = %resp.status(),
-            "editEphemeralMessageReplyMarkup rejected"
-        ),
-        Err(e) => warn!(error = %e, "failed to patch mute button"),
     }
 }
 
-/// Delete one ephemeral message via the raw Bot API (`deleteEphemeralMessage`).
-/// Regular `deleteMessage` cannot remove ephemeral messages.
-async fn delete_ephemeral(
-    state: &AppState,
-    chat_id: i64,
-    receiver_user_id: u64,
-    ephemeral_id: i64,
-) {
-    let payload = serde_json::json!({
-        "chat_id": chat_id,
-        "receiver_user_id": receiver_user_id,
-        "ephemeral_message_id": ephemeral_id,
-    });
-    let url = format!(
-        "https://api.telegram.org/bot{}/deleteEphemeralMessage",
-        state.cfg.bot_token
-    );
-    match state
-        .raw_bot
-        .client()
-        .post(url)
-        .header("content-type", "application/json")
-        .body(serde_json::to_vec(&payload).unwrap_or_default())
-        .send()
-        .await
-    {
-        Ok(resp) if resp.status().is_success() => {}
-        Ok(resp) => warn!(
-            status = %resp.status(),
-            chat_id,
-            receiver_user_id,
-            ephemeral_id,
-            "deleteEphemeralMessage rejected"
-        ),
-        Err(e) => warn!(error = %e, "deleteEphemeralMessage failed"),
+/// Delete one ephemeral message via the typed Bot API call (regular
+/// `deleteMessage` cannot remove ephemeral messages).
+async fn delete_ephemeral(state: &AppState, chat_id: i64, user_id: u64, ephemeral_id: i32) {
+    let params = frankenstein::methods::DeleteEphemeralMessageParams {
+        chat_id: frankenstein::types::ChatId::from(chat_id),
+        receiver_user_id: user_id,
+        ephemeral_message_id: ephemeral_id,
+    };
+    if let Err(e) = state.api.delete_ephemeral_message(&params).await {
+        warn!(error = %e, "deleteEphemeralMessage failed");
     }
 }
 
@@ -428,7 +400,7 @@ fn escape_html(s: &str) -> String {
 
 /// Parse the mute button payload: `mute:{chat_id}:{user_id}[:{ephemeral_id}]`.
 /// Returns `(chat_id, user_id, ephemeral_id)`.
-fn parse_mute_data(data: &str) -> Option<(i64, u64, Option<i64>)> {
+fn parse_mute_data(data: &str) -> Option<(i64, u64, Option<i32>)> {
     let parts: Vec<&str> = data.split(':').collect();
     if (parts.len() != 3 && parts.len() != 4) || parts[0] != "mute" {
         return None;
@@ -437,45 +409,54 @@ fn parse_mute_data(data: &str) -> Option<(i64, u64, Option<i64>)> {
     let user_id = parts[2].parse::<u64>().ok()?;
     let ephemeral_id = match parts.len() {
         3 => None,
-        4 => Some(parts[3].parse::<i64>().ok()?),
+        4 => Some(parts[3].parse::<i32>().ok()?),
         _ => return None,
     };
     Some((chat_id, user_id, ephemeral_id))
 }
 
+/// Route callback queries: the mute button on replacement-mode notifications
+/// vs. the settings menu.
+pub async fn callback(state: &AppState, q: &frankenstein::types::CallbackQuery) {
+    match q.data.as_deref() {
+        Some(data) if data.starts_with("mute:") => {
+            mute_replacement_callback(state, q).await;
+        }
+        _ => super::settings::settings_callback(state, q).await,
+    }
+}
+
 /// Callback for the "Не уведомлять снова" button on the replacement-mode
 /// notification (ephemeral message): mutes the notification for this user
 /// in this chat and deletes the notification message.
-pub async fn mute_replacement_callback(
-    bot: ThrottledBot,
-    state: AppState,
-    q: CallbackQuery,
-) -> ResponseResult<()> {
+pub async fn mute_replacement_callback(state: &AppState, q: &frankenstein::types::CallbackQuery) {
     let Some(data) = q.data.as_deref() else {
-        return Ok(());
+        return;
     };
     let Some((chat_id, user_id, ephemeral_id)) = parse_mute_data(data) else {
-        return Ok(());
+        return;
     };
+    // The ephemeral notice is visible only to its receiver; ignore presses
+    // from anyone else so one user cannot mute another.
+    if q.from.id != user_id {
+        warn!(user_id = q.from.id, "someone pressed a foreign mute button");
+        return;
+    }
     if let Err(e) = state.storage.mute_replacement(chat_id, user_id).await {
         warn!(error = %e, "mute_replacement failed");
     }
     // Delete the ephemeral notification itself via `deleteEphemeralMessage`
     // (regular `deleteMessage` does not work for ephemeral messages).
     if let Some(ephemeral_id) = ephemeral_id {
-        delete_ephemeral(&state, chat_id, user_id, ephemeral_id).await;
-    } else if let Some(msg) = q.message.as_ref().and_then(|m| m.regular_message()) {
-        // Backward compat: buttons sent before the ephemeral id was embedded
-        // in callback_data. Best effort; expected to fail for ephemeral
-        // messages (message_id 0), the mute above still applies.
-        if let Err(e) = bot.delete_message(msg.chat.id, msg.id).await {
-            warn!(error = %e, "failed to delete mute notification message");
-        }
+        delete_ephemeral(state, chat_id, user_id, ephemeral_id).await;
     }
-    bot.answer_callback_query(q.id.clone())
+    let params = AnswerCallbackQueryParams::builder()
+        .callback_query_id(q.id.clone())
         .text("🔕 Больше не уведомлять")
-        .await?;
-    Ok(())
+        .build();
+    if let Err(e) = state.api.answer_callback_query(&params).await {
+        warn!(error = %e, "answer_callback_query failed");
+    }
 }
 
 fn render_reply(template: &str, translation: &str) -> String {
@@ -524,5 +505,11 @@ mod tests {
         assert_eq!(parse_mute_data("s:close"), None);
         assert_eq!(parse_mute_data("mute:abc:42"), None);
         assert_eq!(parse_mute_data("mute:-1001:42:xyz"), None);
+    }
+
+    #[test]
+    fn escape_html_escapes_specials() {
+        assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
+        assert_eq!(escape_html("привет"), "привет");
     }
 }

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use teloxide::Bot;
+use frankenstein::client_reqwest::Bot;
 
 use crate::config::Config;
 use crate::detection::Engine;
@@ -14,19 +14,28 @@ pub struct AppState(Arc<Inner>);
 
 pub struct Inner {
     pub cfg: Config,
-    /// The plain (unthrottled) bot client — used for raw Bot API calls that
-    /// typed teloxide methods do not cover yet (e.g. ephemeral messages).
-    pub raw_bot: Bot,
+    /// Telegram API client (frankenstein, Bot API 10.3).
+    pub api: Bot,
+    /// The bot's own @username, from `getMe` — used to filter out commands
+    /// addressed to other bots ("/cmd@other_bot").
+    pub bot_username: Option<String>,
     pub engine: Engine,
     pub storage: Storage,
     pub metrics: Metrics,
 }
 
 impl AppState {
-    pub fn new(cfg: Config, raw_bot: Bot, engine: Engine, storage: Storage) -> Self {
+    pub fn new(
+        cfg: Config,
+        api: Bot,
+        bot_username: Option<String>,
+        engine: Engine,
+        storage: Storage,
+    ) -> Self {
         Self(Arc::new(Inner {
             cfg,
-            raw_bot,
+            api,
+            bot_username,
             engine,
             storage,
             metrics: Metrics::default(),
@@ -113,7 +122,9 @@ impl Metrics {
                 .map(|d| d.as_secs())
                 .unwrap_or(0)
                 .saturating_sub(c(&self.started_at));
-            out.push_str(&format!("# HELP keyread_uptime_seconds Process uptime.\n# TYPE keyread_uptime_seconds gauge\nkeyread_uptime_seconds {uptime}\n"));
+            out.push_str(&format!(
+                "# HELP keyread_uptime_seconds Process uptime.\n# TYPE keyread_uptime_seconds gauge\nkeyread_uptime_seconds {uptime}\n"
+            ));
         }
         let guard = self.pairs.lock().unwrap_or_else(|e| e.into_inner());
         out.push_str("# HELP keyread_corrections_pair_total Corrections per layout pair.\n# TYPE keyread_corrections_pair_total counter\n");

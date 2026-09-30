@@ -137,7 +137,7 @@ cargo run --release
 ## Разработка
 
 ```bash
-cargo test          # 45 тестов: раскладки, скоринг, калибровка движка
+cargo test          # 59 тестов: раскладки, скоринг, калибровка движка
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```

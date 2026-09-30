@@ -60,6 +60,7 @@ impl Storage {
         Ok(Self { pool })
     }
 
+    #[allow(clippy::type_complexity)]
     pub async fn chat_settings(&self, chat_id: i64) -> anyhow::Result<ChatSettings> {
         let row: Option<(i64, Option<String>, i64, i64, Option<String>)> = sqlx::query_as(
             "SELECT enabled, langs, corrections, replace_messages, last_correction_at
@@ -107,11 +108,12 @@ impl Storage {
         replace_messages: bool,
     ) -> anyhow::Result<()> {
         sqlx::query(
-            "UPDATE chat_settings SET replace_messages = ?,
-             updated_at = datetime('now') WHERE chat_id = ?",
+            "INSERT INTO chat_settings (chat_id, replace_messages) VALUES (?, ?)
+             ON CONFLICT(chat_id) DO UPDATE SET replace_messages = excluded.replace_messages,
+             updated_at = datetime('now')",
         )
-        .bind(replace_messages)
         .bind(chat_id)
+        .bind(replace_messages)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -260,6 +262,14 @@ mod tests {
         assert!(st.chat_settings(id).await.unwrap().replace_messages);
         st.set_replace_messages(id, false).await.unwrap();
         assert!(!st.chat_settings(id).await.unwrap().replace_messages);
+
+        // Toggling replacement on a fresh chat (no row yet) must persist.
+        let fresh = 43;
+        assert!(st.chat_settings(fresh).await.unwrap().replace_messages);
+        st.set_replace_messages(fresh, false).await.unwrap();
+        assert!(!st.chat_settings(fresh).await.unwrap().replace_messages);
+        st.set_replace_messages(fresh, true).await.unwrap();
+        assert!(st.chat_settings(fresh).await.unwrap().replace_messages);
 
         assert!(st.ping().await);
     }

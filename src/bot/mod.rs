@@ -1,78 +1,77 @@
-//! Bot wiring: dispatcher, long polling, graceful shutdown.
+//! Bot transport: long-polling loop, update routing, graceful shutdown.
+//! Frankenstein is a thin client, so polling and routing are hand-rolled.
 
+pub mod commands;
 pub mod handlers;
 pub mod settings;
 
-use std::sync::Arc;
-
 use anyhow::Result;
-use teloxide::adaptors::throttle::Limits;
-use teloxide::adaptors::Throttle;
-use teloxide::dispatching::Dispatcher;
-use teloxide::error_handlers::LoggingErrorHandler;
-use teloxide::prelude::*;
-use teloxide::update_listeners::polling_default;
-use teloxide::utils::command::BotCommands;
-use tracing::warn;
+use frankenstein::methods::GetUpdatesParams;
+use frankenstein::types::AllowedUpdate;
+use frankenstein::updates::{Update, UpdateContent};
+use frankenstein::AsyncTelegramApi;
+use tracing::{error, info};
 
 use crate::state::AppState;
 
-/// Bot type shared by the dispatcher and handlers.
-pub type ThrottledBot = Arc<Throttle<Bot>>;
+const LONG_POLL_TIMEOUT_SECS: u32 = 25;
+const ERROR_BACKOFF_SECS: u64 = 5;
 
 pub async fn run(state: AppState) -> Result<()> {
-    let bot: ThrottledBot = Arc::new(Throttle::new_spawn(
-        state.raw_bot.clone(),
-        Limits::default(),
-    ));
+    commands::set_my_commands(&state).await;
+    info!(
+        username = ?state.bot_username,
+        "long polling started"
+    );
 
-    if let Err(e) = bot.set_my_commands(handlers::Command::bot_commands()).await {
-        warn!(error = %e, "set_my_commands failed; continuing");
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+
+    let mut offset: Option<i64> = None;
+    loop {
+        let params = GetUpdatesParams::builder()
+            .maybe_offset(offset)
+            .timeout(LONG_POLL_TIMEOUT_SECS)
+            .allowed_updates(vec![AllowedUpdate::Message, AllowedUpdate::CallbackQuery])
+            .build();
+        tokio::select! {
+            response = state.api.get_updates(&params) => {
+                match response {
+                    Ok(resp) => {
+                        for update in resp.result {
+                            offset = Some(update.update_id as i64 + 1);
+                            handle_update(&state, update).await;
+                        }
+                    }
+                    Err(e) => {
+                        let wait = retry_after_secs(&e).unwrap_or(ERROR_BACKOFF_SECS);
+                        error!(error = %e, wait_s = wait, "get_updates failed");
+                        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                    }
+                }
+            }
+            _ = &mut shutdown => {
+                info!("polling stopped");
+                return Ok(());
+            }
+        }
     }
-
-    let handler = dptree::entry()
-        .branch(
-            Update::filter_message()
-                .filter_command::<handlers::Command>()
-                .endpoint(handlers::command),
-        )
-        .branch(Update::filter_callback_query().endpoint(callback_route))
-        .branch(Update::filter_message().endpoint(handlers::message));
-
-    let mut dispatcher = Dispatcher::builder(bot.clone(), handler)
-        .dependencies(dptree::deps![state])
-        .build();
-
-    let shutdown_token = dispatcher.shutdown_token();
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        let _ = shutdown_token.shutdown();
-    });
-
-    let listener = polling_default(bot).await;
-    // `try_` variant turns a fatal listener error (e.g. an invalid token)
-    // into a normal error exit instead of a panic.
-    dispatcher
-        .try_dispatch_with_listener(
-            listener,
-            LoggingErrorHandler::with_custom_text("long polling listener error"),
-        )
-        .await?;
-    Ok(())
 }
 
-/// Route callback queries: settings menu buttons vs. the mute button on
-/// replacement-mode notifications.
-async fn callback_route(
-    bot: ThrottledBot,
-    state: AppState,
-    q: CallbackQuery,
-) -> ResponseResult<()> {
-    match q.data.as_deref() {
-        Some(data) if data.starts_with("mute:") => {
-            handlers::mute_replacement_callback(bot, state, q).await
-        }
-        _ => settings::settings_callback(bot, state, q).await,
+async fn handle_update(state: &AppState, update: Update) {
+    match update.content {
+        UpdateContent::Message(msg) => handlers::message(state, &msg).await,
+        UpdateContent::CallbackQuery(q) => handlers::callback(state, &q).await,
+        _ => {}
+    }
+}
+
+/// If Telegram asked us to back off (HTTP 429), wait exactly as long as it
+/// requested.
+fn retry_after_secs(e: &frankenstein::Error) -> Option<u64> {
+    match e {
+        frankenstein::Error::Api(resp) => resp.parameters.as_ref()?.retry_after.map(u64::from),
+        _ => None,
     }
 }
 

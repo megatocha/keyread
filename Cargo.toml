@@ -11,11 +11,9 @@ name = "keyread"
 path = "src/main.rs"
 
 [dependencies]
-teloxide = { version = "0.17", default-features = false, features = [
-    "rustls",
-    "ctrlc_handler",
-    "macros",
-    "throttle",
+frankenstein = { version = "0.52", default-features = false, features = [
+    "client-reqwest",
+    "trait-async",
 ] }
 tokio = { version = "1", features = [
     "rt-multi-thread",
