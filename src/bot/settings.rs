@@ -245,27 +245,19 @@ fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> Strin
 /// In private chats a hint points at the group-only replacement, which is
 /// otherwise invisible there.
 fn correction_html(on: bool, is_group: bool) -> String {
-    let mut html = String::from("<h3>🔎 Исправление раскладки</h3>");
+    let mut html = String::from("<h3>🔎 Автоматическое исправление раскладки</h3>");
     html.push_str(
         "<p>Если сообщение набрано в неверной раскладке — например, \
-         «z pfvtnbk» вместо «я заметил», — бот присылает перевод \
-         отдельным сообщением.</p>",
-    );
-    html.push_str(
-        "<p>Ручной перевод командой /l работает всегда, \
-         даже при выключенном исправлении.</p>",
+         «z pfvtnbk» вместо «я заметил», — бот определяет язык и \
+         присылает перевод отдельным сообщением.</p>",
     );
     if is_group {
         html.push_str(
-            "<p>В группах боту нужен доступ ко всем сообщениям \
-             или права администратора, иначе он ничего не видит.</p>",
+            "<p>В группе боту нужен <i>доступ ко всем сообщениям</i> \
+             или <i>права администратора</i>, иначе он ничего не видит.</p>",
         );
     } else {
-        html.push_str(
-            "<p>В группах боту нужен доступ ко всем сообщениям \
-             или права администратора, иначе он ничего не видит. \
-             Там же доступна замена сообщений.</p>",
-        );
+        html.push_str("<p>Замена сообщений доступна только в группах.</p>");
     }
     let (label, style) = if on {
         ("Выключить", Some("danger"))
@@ -288,16 +280,11 @@ fn correction_html(on: bool, is_group: bool) -> String {
 fn replacement_html(replace: bool) -> String {
     let mut html = String::from("<h3>✂️ Замена сообщений</h3>");
     html.push_str(
-        "<p>Вместо отдельного ответа бот удаляет сообщение с неверной \
-         раскладкой и публикует перевод от имени автора — в чате остаётся \
-         только перевод. Если сообщение было ответом, перевод сохранит связь.</p>",
+        "<p>Вместо отдельного сообщения бот удаляет сообщение с неверной \
+         раскладкой и отправляет перевод с именем автора — в чате остаётся \
+         только перевод. Ответы, медиа и форматирование сохраняются.</p>",
     );
-    html.push_str(
-        "<p>Нужны права администратора с удалением сообщений. Если удалить \
-         не выходит, бот просто ответит переводом, а автор получит приватное \
-         предупреждение. Автор также получает одно тихое уведомление о самой \
-         замене — его можно отключить.</p>",
-    );
+    html.push_str("<p>Для работы нужны <i>права администратора на удаления сообщений</i>.</p>");
     let (label, style) = if replace {
         ("Выключить", Some("danger"))
     } else {
@@ -909,7 +896,7 @@ mod tests {
     #[test]
     fn correction_submenu_explains_and_toggles() {
         let on = correction_html(true, true);
-        assert!(on.contains("/l"), "manual /l note missing: {on}");
+        assert!(on.contains("z pfvtnbk"), "example missing: {on}");
         assert!(on.contains("Выключить"), "action label missing: {on}");
         assert!(on.contains("style=\"danger\""), "disable is red: {on}");
         assert!(
@@ -932,12 +919,12 @@ mod tests {
     fn correction_submenu_hints_replacement_in_private_chats() {
         let group = correction_html(true, true);
         assert!(
-            !group.contains("замена сообщений"),
+            !group.contains("только в группах"),
             "hint leaks into groups: {group}"
         );
         let private = correction_html(true, false);
         assert!(
-            private.contains("замена сообщений"),
+            private.contains("Замена сообщений доступна только в группах."),
             "hint missing in private: {private}"
         );
     }

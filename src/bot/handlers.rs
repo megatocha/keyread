@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use frankenstein::methods::{
-    AnswerCallbackQueryParams, DeleteMessageParams, EditEphemeralMessageReplyMarkupParams,
-    SendMessageParams,
+    AnswerCallbackQueryParams, CopyMessageParams, DeleteMessageParams,
+    EditEphemeralMessageReplyMarkupParams, SendMessageParams,
 };
 use frankenstein::types::{
     Chat, ChatType, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup,
@@ -203,41 +203,16 @@ pub async fn message(state: &AppState, msg: &Message) {
             frankenstein::types::ChatType::Group | frankenstein::types::ChatType::Supergroup
         );
     if replace {
-        match state
-            .api
-            .delete_message(
-                &DeleteMessageParams::builder()
-                    .chat_id(msg.chat.id)
-                    .message_id(msg.message_id)
-                    .build(),
-            )
-            .await
-        {
-            Ok(_) => {
-                send_replacement(state, msg, from, &reply).await;
-                if !state
-                    .storage
-                    .is_replacement_muted(msg.chat.id, from.id)
-                    .await
-                {
-                    send_replacement_notification(state, msg.chat.id, from.id).await;
-                }
-                record(state, msg.chat.id, &pair).await;
-                return;
-            }
-            Err(e) => {
-                // Most often the bot is not an admin with delete rights —
-                // tell the author (visible only to them) and fall back to a
-                // plain silent correction.
-                warn!(error = %e, chat = msg.chat.id, "cannot delete message for replacement");
-                if !state
-                    .storage
-                    .is_replacement_muted(msg.chat.id, from.id)
-                    .await
-                {
-                    send_delete_failed_notice(state, msg.chat.id, from.id).await;
-                }
-            }
+        // Media messages carry their content outside `text`: copy the file
+        // with a translated caption instead of posting text only.
+        let replaced = if has_media(msg) {
+            replace_media(state, msg, from, &correction.text).await
+        } else {
+            replace_text(state, msg, from, &reply).await
+        };
+        if replaced {
+            record(state, msg.chat.id, &pair).await;
+            return;
         }
     }
 
@@ -282,7 +257,8 @@ async fn send_correction(state: &AppState, chat_id: i64, reply: &str) {
 
 /// The public replacement message: bold sender name linked to their account
 /// (no @tag), followed by the translation. If the original message was a
-/// reply, the replacement replies to the same parent message.
+/// reply, the replacement replies to the same parent message; in forum
+/// topics it stays in the same thread.
 async fn send_replacement(state: &AppState, msg: &Message, from: &User, translation: &str) {
     let name = escape_html(&full_name(from));
     let text = format!(
@@ -293,6 +269,7 @@ async fn send_replacement(state: &AppState, msg: &Message, from: &User, translat
     );
     let mut params = SendMessageParams::builder()
         .chat_id(msg.chat.id)
+        .maybe_message_thread_id(msg.message_thread_id)
         .text(text)
         .parse_mode(ParseMode::Html)
         .link_preview_options(LinkPreviewOptions {
@@ -303,8 +280,20 @@ async fn send_replacement(state: &AppState, msg: &Message, from: &User, translat
             show_above_text: None,
         })
         .build();
-    if let Some(replied) = msg.reply_to_message.as_deref() {
-        params.reply_parameters = Some(ReplyParameters {
+    if let Some(reply_parameters) = reply_to_parent(msg) {
+        params.reply_parameters = Some(reply_parameters);
+    }
+    if let Err(e) = state.api.send_message(&params).await {
+        warn!(error = %e, "failed to send replacement message");
+    }
+}
+
+/// Parent reply linkage shared by both replacement paths: if the original
+/// message was a reply, the replacement answers the same parent.
+fn reply_to_parent(msg: &Message) -> Option<ReplyParameters> {
+    msg.reply_to_message
+        .as_deref()
+        .map(|replied| ReplyParameters {
             message_id: Some(replied.message_id),
             chat_id: None,
             ephemeral_message_id: None,
@@ -315,11 +304,140 @@ async fn send_replacement(state: &AppState, msg: &Message, from: &User, translat
             quote_position: None,
             checklist_task_id: None,
             poll_option_id: None,
-        });
+        })
+}
+
+/// Whether the message carries its content outside `text`, i.e. the plain
+/// text replacement would destroy it: captioned media of any kind.
+fn has_media(msg: &Message) -> bool {
+    msg.photo.is_some()
+        || msg.video.is_some()
+        || msg.document.is_some()
+        || msg.animation.is_some()
+        || msg.audio.is_some()
+        || msg.voice.is_some()
+}
+
+/// Caption-safe replacement line: the same "Name: translation" shape as the
+/// text replacement, truncated to the 1024-char caption limit (with margin).
+const MAX_CAPTION_CHARS: usize = 1000;
+
+fn render_caption_reply(user_id: u64, name: &str, translation: &str) -> String {
+    let budget = MAX_CAPTION_CHARS.saturating_sub(name.chars().count() + 2);
+    let short: String = if translation.chars().count() > budget {
+        let mut t: String = translation.chars().take(budget.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    } else {
+        translation.to_string()
+    };
+    format!(
+        "<b><a href=\"tg://user?id={user_id}\">{}</a>:</b> {}",
+        escape_html(name),
+        escape_html(&short),
+    )
+}
+
+/// Delete one message; the caller decides what a failure means.
+async fn delete_one(
+    state: &AppState,
+    chat_id: i64,
+    message_id: i32,
+) -> Result<(), frankenstein::Error> {
+    let params = DeleteMessageParams::builder()
+        .chat_id(chat_id)
+        .message_id(message_id)
+        .build();
+    state.api.delete_message(&params).await.map(|_| ())
+}
+
+/// Tell the author about replacement mode, unless they muted it.
+async fn notify_replacement_unless_muted(state: &AppState, chat_id: i64, user_id: u64) {
+    if !state.storage.is_replacement_muted(chat_id, user_id).await {
+        send_replacement_notification(state, chat_id, user_id).await;
     }
-    if let Err(e) = state.api.send_message(&params).await {
-        warn!(error = %e, "failed to send replacement message");
+}
+
+/// Tell the author the bot lacks delete rights, unless they muted notices.
+/// Most often the bot is not an admin with delete rights.
+async fn notify_delete_failed_unless_muted(state: &AppState, chat_id: i64, user_id: u64) {
+    if !state.storage.is_replacement_muted(chat_id, user_id).await {
+        send_delete_failed_notice(state, chat_id, user_id).await;
     }
+}
+
+/// Text replacement: delete the original, post "Name: translation".
+/// Returns true when the replacement landed and the flow ends here.
+async fn replace_text(state: &AppState, msg: &Message, from: &User, reply: &str) -> bool {
+    match delete_one(state, msg.chat.id, msg.message_id).await {
+        Ok(()) => {
+            send_replacement(state, msg, from, reply).await;
+            notify_replacement_unless_muted(state, msg.chat.id, from.id).await;
+            true
+        }
+        Err(e) => {
+            warn!(error = %e, chat = msg.chat.id, "cannot delete message for replacement");
+            notify_delete_failed_unless_muted(state, msg.chat.id, from.id).await;
+            false
+        }
+    }
+}
+
+/// Copy a media message with the translated caption, then delete the
+/// original. The copy must go first: `copyMessage` needs the source to
+/// still exist. If the delete fails afterwards, the copy is rolled back so
+/// the chat never ends up with both, and the caller falls back to a plain
+/// correction. Returns true when the replacement landed.
+async fn replace_media(state: &AppState, msg: &Message, from: &User, translation: &str) -> bool {
+    let copy_id = match copy_with_translation(state, msg, from, translation).await {
+        Ok(id) => id,
+        Err(e) => {
+            warn!(error = %e, chat = msg.chat.id, "cannot copy media for replacement");
+            return false;
+        }
+    };
+    match delete_one(state, msg.chat.id, msg.message_id).await {
+        Ok(()) => {
+            notify_replacement_unless_muted(state, msg.chat.id, from.id).await;
+            true
+        }
+        Err(e) => {
+            warn!(error = %e, chat = msg.chat.id, "copied media but cannot delete original; rolling back");
+            if let Err(e) = delete_one(state, msg.chat.id, copy_id).await {
+                warn!(error = %e, chat = msg.chat.id, "rollback copy delete failed");
+            }
+            notify_delete_failed_unless_muted(state, msg.chat.id, from.id).await;
+            false
+        }
+    }
+}
+
+/// Re-send any media message (photo, video, document, …) with the
+/// translation as its caption, preserving reply linkage and forum thread.
+/// Returns the new message id.
+async fn copy_with_translation(
+    state: &AppState,
+    msg: &Message,
+    from: &User,
+    translation: &str,
+) -> Result<i32, frankenstein::Error> {
+    let caption = render_caption_reply(from.id, &full_name(from), translation);
+    let mut params = CopyMessageParams::builder()
+        .chat_id(msg.chat.id)
+        .maybe_message_thread_id(msg.message_thread_id)
+        .from_chat_id(msg.chat.id)
+        .message_id(msg.message_id)
+        .caption(caption)
+        .parse_mode(ParseMode::Html)
+        .build();
+    if let Some(reply_parameters) = reply_to_parent(msg) {
+        params.reply_parameters = Some(reply_parameters);
+    }
+    state
+        .api
+        .copy_message(&params)
+        .await
+        .map(|resp| resp.result.message_id)
 }
 
 /// The private (visible only to the author) notification about replacement
@@ -542,5 +660,30 @@ mod tests {
     fn escape_html_escapes_specials() {
         assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
         assert_eq!(escape_html("привет"), "привет");
+    }
+
+    #[test]
+    fn render_caption_reply_keeps_short_translations_whole() {
+        let caption = render_caption_reply(42, "Иван", "я заметил");
+        assert!(
+            caption.contains("<a href=\"tg://user?id=42\">Иван</a>"),
+            "{caption}"
+        );
+        assert!(caption.contains("я заметил"), "{caption}");
+        assert!(!caption.contains('…'), "{caption}");
+    }
+
+    #[test]
+    fn render_caption_reply_truncates_to_caption_budget() {
+        let long = "x".repeat(2000);
+        let caption = render_caption_reply(7, "А", &long);
+        // Visible budget: 1000 chars for name + ": " + translation,
+        // so 996 content chars plus a trailing mark.
+        assert!(
+            caption.chars().last().is_some_and(|c| c != 'x'),
+            "ellipsis missing: {caption}"
+        );
+        assert!(caption.contains(&"x".repeat(996)), "{caption}");
+        assert!(!caption.contains(&"x".repeat(997)), "{caption}");
     }
 }
