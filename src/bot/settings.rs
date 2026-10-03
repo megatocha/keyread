@@ -135,18 +135,16 @@ fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> Strin
     let label = langs_label(&effective, enabled);
     let mut html = String::from("<h1>⚙️ Настройки</h1>");
     html.push_str("<p>Что бот делает с сообщениями в неверной раскладке.</p>");
-    // The longest label gets a full row; shorter entries share rows so the
-    // menu stays compact. All rows are left-aligned, Close is gone.
+    // First row: correction + languages; second row: replacement + stats.
+    // All rows are left-aligned, Close is gone.
     let on_label = if settings.enabled {
         "🔎 Исправление: вкл."
     } else {
         "🔎 Исправление: выкл."
     };
-    html.push_str(&button_row(
-        &callback_button(on_label, "s:correction", None),
-        "left",
-    ));
+    let on_btn = callback_button(on_label, "s:correction", None);
     let langs_btn = callback_button(&format!("🎯 Языки: {label}"), "s:langs", None);
+    html.push_str(&button_row(&format!("{on_btn}{langs_btn}"), "left"));
     let stats_btn = callback_button("📊 Статистика", "s:stats", Some("link"));
     if is_group {
         let replace_label = if settings.replace_messages {
@@ -154,16 +152,10 @@ fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> Strin
         } else {
             "✂️ Замена: выкл."
         };
-        html.push_str(&button_row(
-            &format!(
-                "{langs_btn}{}",
-                callback_button(replace_label, "s:replacement", None)
-            ),
-            "left",
-        ));
-        html.push_str(&button_row(&stats_btn, "left"));
+        let replace_btn = callback_button(replace_label, "s:replacement", None);
+        html.push_str(&button_row(&format!("{replace_btn}{stats_btn}"), "left"));
     } else {
-        html.push_str(&button_row(&format!("{langs_btn}{stats_btn}"), "left"));
+        html.push_str(&button_row(&stats_btn, "left"));
     }
     html
 }
@@ -741,12 +733,18 @@ mod tests {
                 "button {data} missing: {html}"
             );
         }
-        // Languages and replacement share a row.
+        // First row pairs correction with languages, second replacement
+        // with stats.
         let rows = rows(&html);
         assert!(
             rows.iter()
-                .any(|r| r.contains("s:langs") && r.contains("s:replacement")),
-            "langs+replace not paired: {html}"
+                .any(|r| r.contains("s:correction") && r.contains("s:langs")),
+            "correction+langs not paired: {html}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("s:replacement") && r.contains("s:stats")),
+            "replacement+stats not paired: {html}"
         );
         assert!(!html.contains("s:close"), "close removed: {html}");
         assert!(!html.contains("Закрыть"), "close removed: {html}");
@@ -773,8 +771,8 @@ mod tests {
         assert!(
             rows(&html)
                 .iter()
-                .any(|r| r.contains("s:langs") && r.contains("s:stats")),
-            "langs+stats not paired: {html}"
+                .any(|r| r.contains("s:correction") && r.contains("s:langs")),
+            "correction+langs not paired: {html}"
         );
     }
 
