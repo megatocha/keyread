@@ -29,7 +29,6 @@ done
 printf 'progress [%s]   0%% (0/%d) (0s)\n' "$empty_bar" "$total"
 start=$(date +%s)
 cur=$(mktemp /tmp/cargo-bar.XXXXXX)
-cur_name=$(mktemp /tmp/cargo-bar.XXXXXX)
 last=""
 stall=0
 (
@@ -47,14 +46,11 @@ stall=0
             if [ "$stall" -ge "$HB_EVERY" ]; then
                 stall=0
                 now=$(date +%s)
-                unit=$(cat "$cur_name" 2>/dev/null)
-                [ -z "$unit" ] && unit="working"
                 case $(( (now - start) / 5 % 10 )) in
                     0) sp="⠋";; 1) sp="⠙";; 2) sp="⠹";; 3) sp="⠸";; 4) sp="⠼";;
                     5) sp="⠴";; 6) sp="⠦";; 7) sp="⠧";; 8) sp="⠇";; *) sp="⠏";;
                 esac
-                printf 'progress %s ~~ %s (%ss elapsed)\n' \
-                    "$sp" "$unit" "$(( now - start ))"
+                printf '%s (%ss)\n' "$sp" "$(( now - start ))"
             fi
         fi
     done
@@ -62,7 +58,7 @@ stall=0
 hb=$!
 "$@" 2>&1 | awk -v total="$total" -v full="█" -v empty="░" \
     -v p1="▏" -v p2="▎" -v p3="▍" -v p4="▌" -v p5="▋" -v p6="▊" -v p7="▉" \
-    -v curfile="$cur" -v namefile="$cur_name" '
+    -v curfile="$cur" '
 function part(k) {
   if (k <= 0) return empty
   if (k == 1) return p1
@@ -94,8 +90,6 @@ function bar(pct,   s, i, eighths, f, r) {
   sub(/^ *(Fresh|Compiling) /, "", name)
   printf "progress [%s] %3d%% (%d/%d) %s", bar(pct), pct, n, total, name > curfile
   close(curfile)
-  print name > namefile
-  close(namefile)
   next
 }
 /^ *Running / { next }
@@ -106,5 +100,5 @@ END { if (failed) exit 1 }
 rc=$?
 kill "$hb" 2>/dev/null
 wait "$hb" 2>/dev/null
-rm -f "$cur" "$cur_name"
+rm -f "$cur"
 exit "$rc"
