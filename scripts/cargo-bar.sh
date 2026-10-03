@@ -14,11 +14,11 @@ case "$total" in '' | *[!0-9]*) total=0 ;; esac
 start=$(date +%s)
 cur=$(mktemp /tmp/cargo-bar.XXXXXX)
 # Heartbeat: while one crate compiles for minutes with no new output,
-# prove liveness every 20 seconds instead of a frozen screen.
+# prove liveness every few seconds instead of a frozen screen.
 (
     trap 'exit 0' TERM
     while :; do
-        sleep 20 || exit 0
+        sleep 5 || exit 0
         now=$(date +%s)
         unit=$(cat "$cur" 2>/dev/null)
         [ -z "$unit" ] && unit="working"
