@@ -199,9 +199,6 @@ pub async fn message(state: &AppState, msg: &Message) {
             return;
         }
     };
-    if !settings.enabled {
-        return;
-    }
     // Personal layer: the author's DM settings follow them into every
     // chat. The personal switch can only opt out on top of the chat
     // switch, never force corrections into a chat that disabled them.
@@ -212,7 +209,7 @@ pub async fn message(state: &AppState, msg: &Message) {
             UserSettings::default()
         }
     };
-    if !user.enabled {
+    if !corrections_allowed(settings.enabled, user.enabled) {
         return;
     }
 
@@ -277,6 +274,14 @@ pub async fn message(state: &AppState, msg: &Message) {
 
 fn is_group(chat: &Chat) -> bool {
     matches!(chat.type_field, ChatType::Group | ChatType::Supergroup)
+}
+
+/// Whether automatic corrections may fire for one author's message: the
+/// chat master switch AND the author's personal switch. In other words —
+/// personal OFF disables corrections for that author in every chat, and
+/// chat OFF disables them for everyone in that chat.
+fn corrections_allowed(chat_enabled: bool, user_enabled: bool) -> bool {
+    chat_enabled && user_enabled
 }
 
 /// Effective correction targets for one author's message. Priority: the
@@ -907,6 +912,16 @@ mod tests {
     }
 
     #[test]
+    fn corrections_allowed_pins_both_rules() {
+        // Personal OFF → off for that author everywhere (even in an
+        // enabled chat); chat OFF → off for everyone in it.
+        assert!(corrections_allowed(true, true));
+        assert!(!corrections_allowed(true, false));
+        assert!(!corrections_allowed(false, true));
+        assert!(!corrections_allowed(false, false));
+    }
+
+    #[test]
     fn effective_targets_unions_blocklists() {
         let defaults = vec![Lang::En, Lang::Ru, Lang::Uk];
         // Either side can veto a language.
@@ -923,6 +938,29 @@ mod tests {
             effective_targets(
                 &chat_with(None, vec![]),
                 &user_with(None, defaults.clone()),
+                &defaults,
+            ),
+            Vec::<Lang>::new()
+        );
+    }
+
+    #[test]
+    fn blocked_language_stays_off_for_its_owner_in_groups() {
+        let defaults = vec![Lang::En, Lang::Ru, Lang::Uk];
+        // Personally blocked but chat-targeted: still off for the author.
+        assert_eq!(
+            effective_targets(
+                &chat_with(Some(vec![Lang::Ru, Lang::Uk]), vec![]),
+                &user_with(None, vec![Lang::Uk]),
+                &defaults,
+            ),
+            vec![Lang::Ru]
+        );
+        // Personally targeted but chat-blocked: off for everyone there.
+        assert_eq!(
+            effective_targets(
+                &chat_with(None, vec![Lang::Uk]),
+                &user_with(Some(vec![Lang::Uk]), vec![]),
                 &defaults,
             ),
             Vec::<Lang>::new()
