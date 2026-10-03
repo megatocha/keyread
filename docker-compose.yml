@@ -9,7 +9,7 @@ services:
       - keyread-data:/data
     # Health/metrics endpoint. Remove if you do not expose it.
     ports:
-      - "8080:8080"
+      - "4040:4040"
 
 volumes:
   keyread-data:
