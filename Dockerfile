@@ -16,7 +16,7 @@ COPY Cargo.toml Cargo.lock scripts/cargo-bar.sh ./
 RUN mkdir -p src && echo "fn main() {}" > src/main.rs
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
-    sh ./cargo-bar.sh cargo build --release --locked
+    sh ./cargo-bar.sh cargo build --release --locked -v
 
 # Application layer: only the bot crate itself recompiles here.
 COPY src src
@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     touch src/main.rs \
     && rm -f target/release/keyread \
-    && sh ./cargo-bar.sh cargo build --release --locked \
+    && sh ./cargo-bar.sh cargo build --release --locked -v \
     && cp target/release/keyread /usr/local/bin/keyread
 
 # ---- runtime stage ----
