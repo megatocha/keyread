@@ -268,7 +268,7 @@ fn correction_html(on: bool, is_group: bool) -> String {
     html.push_str(&button_row(
         &format!(
             "{}{}",
-            callback_button("🠔 Назад", "s:menu", Some("link")),
+            callback_button("◄  Назад", "s:menu", Some("link")),
             callback_button(label, "s:onoff", style),
         ),
         "left",
@@ -293,7 +293,7 @@ fn replacement_html(replace: bool) -> String {
     html.push_str(&button_row(
         &format!(
             "{}{}",
-            callback_button("🠔 Назад", "s:menu", Some("link")),
+            callback_button("◄  Назад", "s:menu", Some("link")),
             callback_button(label, "s:replace", style),
         ),
         "left",
@@ -344,7 +344,7 @@ fn stats_html(
         html.push_str("</table>");
     }
     html.push_str(&button_row(
-        &callback_button("🠔 Назад", "s:menu", Some("link")),
+        &callback_button("◄  Назад", "s:menu", Some("link")),
         "left",
     ));
     html
@@ -389,7 +389,7 @@ fn langs_html(settings: &ChatSettings, enabled: &[Lang]) -> String {
     html.push_str(&button_row(
         &format!(
             "{}{}",
-            callback_button("🠔 Назад", "s:menu", Some("link")),
+            callback_button("◄  Назад", "s:menu", Some("link")),
             callback_button("⇄ Переключить всё", "s:flip", Some("primary")),
         ),
         "left",
@@ -906,7 +906,7 @@ mod tests {
         let html = root_html(&ChatSettings::default(), &sample_langs(), true);
         assert!(!html.contains("Закрыть"), "close gone: {html}");
         let langs = langs_html(&ChatSettings::default(), &sample_langs());
-        assert!(langs.contains("🠔 Назад"), "back label: {langs}");
+        assert!(langs.contains("◄  Назад"), "back label: {langs}");
         assert!(langs.contains("⇄ Переключить всё"), "flip label: {langs}");
         assert!(!langs.contains('🔀'), "shuffle emoji left: {langs}");
         assert!(!html.contains('↩'), "back emoji left: {html}");
