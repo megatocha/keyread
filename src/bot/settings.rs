@@ -136,42 +136,42 @@ fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> Strin
     let mut html = String::from("<h1>⚙️ Настройки</h1>");
     html.push_str("<p>Что бот делает с сообщениями в неверной раскладке.</p>");
     // The longest label gets a full row; shorter entries share rows so the
-    // menu stays compact instead of a stack of centered pills.
+    // menu stays compact. All rows are left-aligned, Close is gone.
     let on_label = if settings.enabled {
-        "🔎 Исправление: включено"
+        "🔎 Исправление: вкл."
     } else {
-        "🔎 Исправление: выключено"
+        "🔎 Исправление: выкл."
     };
     html.push_str(&button_row(
         &callback_button(on_label, "s:correction", None),
-        "center",
+        "left",
     ));
     let langs_btn = callback_button(&format!("🎯 Языки: {label}"), "s:langs", None);
     let stats_btn = callback_button("📊 Статистика", "s:stats", Some("link"));
-    let close_btn = callback_button("✕ Закрыть", "s:close", Some("link"));
     if is_group {
         let replace_label = if settings.replace_messages {
-            "✂️ Замена: включена"
+            "✂️ Замена: вкл."
         } else {
-            "✂️ Замена: выключена"
+            "✂️ Замена: выкл."
         };
         html.push_str(&button_row(
             &format!(
                 "{langs_btn}{}",
                 callback_button(replace_label, "s:replacement", None)
             ),
-            "center",
+            "left",
         ));
-        html.push_str(&button_row(&format!("{stats_btn}{close_btn}"), "center"));
+        html.push_str(&button_row(&stats_btn, "left"));
     } else {
-        html.push_str(&button_row(&format!("{langs_btn}{stats_btn}"), "center"));
-        html.push_str(&button_row(&close_btn, "center"));
+        html.push_str(&button_row(&format!("{langs_btn}{stats_btn}"), "left"));
     }
     html
 }
 
 /// "Исправление" submenu: what the bot actually does, stated plainly.
-fn correction_html(on: bool) -> String {
+/// In private chats a hint points at the group-only replacement, which is
+/// otherwise invisible there.
+fn correction_html(on: bool, is_group: bool) -> String {
     let mut html = String::from("<h2>🔎 Исправление раскладки</h2>");
     html.push_str(
         "<p>Если сообщение набрано в неверной раскладке — например, \
@@ -182,10 +182,18 @@ fn correction_html(on: bool) -> String {
         "<p>Ручной перевод командой /l работает всегда, \
          даже при выключенном исправлении.</p>",
     );
-    html.push_str(
-        "<p>В группах боту нужен доступ ко всем сообщениям \
-         или права администратора, иначе он ничего не видит.</p>",
-    );
+    if is_group {
+        html.push_str(
+            "<p>В группах боту нужен доступ ко всем сообщениям \
+             или права администратора, иначе он ничего не видит.</p>",
+        );
+    } else {
+        html.push_str(
+            "<p>В группах боту нужен доступ ко всем сообщениям \
+             или права администратора, иначе он ничего не видит. \
+             Там же доступна замена сообщений.</p>",
+        );
+    }
     let (label, style) = if on {
         ("Выключить", None)
     } else {
@@ -196,9 +204,9 @@ fn correction_html(on: bool) -> String {
         &format!(
             "{}{}",
             callback_button(label, "s:onoff", style),
-            callback_button("← Назад", "s:menu", Some("link")),
+            callback_button("🠔 Назад", "s:menu", Some("link")),
         ),
-        "center",
+        "left",
     ));
     html
 }
@@ -226,9 +234,9 @@ fn replacement_html(replace: bool) -> String {
         &format!(
             "{}{}",
             callback_button(label, "s:replace", style),
-            callback_button("← Назад", "s:menu", Some("link")),
+            callback_button("🠔 Назад", "s:menu", Some("link")),
         ),
-        "center",
+        "left",
     ));
     html
 }
@@ -262,8 +270,8 @@ fn stats_html(stats: &[(String, i64)], total: i64, last_correction_at: Option<&s
         html.push_str("</table>");
     }
     html.push_str(&button_row(
-        &callback_button("← Назад", "s:menu", Some("link")),
-        "center",
+        &callback_button("🠔 Назад", "s:menu", Some("link")),
+        "left",
     ));
     html
 }
@@ -296,21 +304,21 @@ fn langs_html(settings: &ChatSettings, enabled: &[Lang]) -> String {
         in_row += 1;
         // Two language buttons per row keep the menu compact.
         if in_row == 2 {
-            html.push_str(&button_row(&row, "center"));
+            html.push_str(&button_row(&row, "left"));
             row.clear();
             in_row = 0;
         }
     }
     if !row.is_empty() {
-        html.push_str(&button_row(&row, "center"));
+        html.push_str(&button_row(&row, "left"));
     }
     html.push_str(&button_row(
         &format!(
             "{}{}",
-            callback_button("← Назад", "s:menu", Some("link")),
+            callback_button("🠔 Назад", "s:menu", Some("link")),
             callback_button("⇄ Переключить всё", "s:flip", Some("primary")),
         ),
-        "center",
+        "left",
     ));
     html
 }
@@ -419,7 +427,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 state,
                 chat_id,
                 menu_message_id,
-                correction_html(settings.enabled),
+                correction_html(settings.enabled, is_group_chat(&message.chat)),
             )
             .await;
         }
@@ -439,16 +447,18 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 error_answer(state, q, e).await;
                 return;
             }
-            refresh(state, chat_id, menu_message_id, correction_html(enabled)).await;
+            refresh(
+                state,
+                chat_id,
+                menu_message_id,
+                correction_html(enabled, is_group_chat(&message.chat)),
+            )
+            .await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(format!(
-                    "🔎 Исправление раскладки > {}",
-                    if enabled {
-                        "Включено"
-                    } else {
-                        "Выключено"
-                    }
+                    "🔎 Исправление: {}",
+                    if enabled { "вкл." } else { "выкл." }
                 ))
                 .build();
             if let Err(e) = state.api.answer_callback_query(&params).await {
@@ -465,12 +475,8 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(format!(
-                    "✂️ Замена сообщений > {}",
-                    if replace {
-                        "Включена"
-                    } else {
-                        "Выключена"
-                    }
+                    "✂️ Замена: {}",
+                    if replace { "вкл." } else { "выкл." }
                 ))
                 .build();
             if let Err(e) = state.api.answer_callback_query(&params).await {
@@ -729,33 +735,33 @@ mod tests {
             !html.contains("<details>"),
             "no inline details on root: {html}"
         );
-        for data in [
-            "s:correction",
-            "s:langs",
-            "s:replacement",
-            "s:stats",
-            "s:close",
-        ] {
+        for data in ["s:correction", "s:langs", "s:replacement", "s:stats"] {
             assert!(
                 html.contains(&format!("data=\"{data}\"")),
                 "button {data} missing: {html}"
             );
         }
-        // Languages and replacement share a row; stats and close share one.
+        // Languages and replacement share a row.
         let rows = rows(&html);
         assert!(
             rows.iter()
                 .any(|r| r.contains("s:langs") && r.contains("s:replacement")),
             "langs+replace not paired: {html}"
         );
-        assert!(
-            rows.iter()
-                .any(|r| r.contains("s:stats") && r.contains("s:close")),
-            "stats+close not paired: {html}"
-        );
+        assert!(!html.contains("s:close"), "close removed: {html}");
+        assert!(!html.contains("Закрыть"), "close removed: {html}");
         // Toggles live in submenus now, not on the root.
         assert!(!html.contains("data=\"s:onoff\""), "{html}");
         assert!(!html.contains("data=\"s:replace\""), "{html}");
+        // Short state labels.
+        assert!(html.contains("вкл."), "short label missing: {html}");
+        assert!(!html.contains("включено"), "long label left: {html}");
+        assert!(!html.contains("включена"), "long label left: {html}");
+        // Every row is left-aligned.
+        assert!(
+            rows.iter().all(|r| r.starts_with(" align=\"left\"")),
+            "rows not left: {html}"
+        );
     }
 
     #[test]
@@ -773,11 +779,24 @@ mod tests {
     }
 
     #[test]
+    fn root_html_shows_short_off_labels() {
+        let settings = ChatSettings {
+            enabled: false,
+            replace_messages: false,
+            ..Default::default()
+        };
+        let html = root_html(&settings, &sample_langs(), true);
+        assert!(html.contains("выкл."), "short off label missing: {html}");
+        assert!(!html.contains("выключено"), "long label left: {html}");
+        assert!(!html.contains("выключена"), "long label left: {html}");
+    }
+
+    #[test]
     fn navigation_uses_minimal_symbols() {
         let html = root_html(&ChatSettings::default(), &sample_langs(), true);
-        assert!(html.contains("✕ Закрыть"), "close label: {html}");
+        assert!(!html.contains("Закрыть"), "close gone: {html}");
         let langs = langs_html(&ChatSettings::default(), &sample_langs());
-        assert!(langs.contains("← Назад"), "back label: {langs}");
+        assert!(langs.contains("🠔 Назад"), "back label: {langs}");
         assert!(langs.contains("⇄ Переключить всё"), "flip label: {langs}");
         assert!(!langs.contains('🔀'), "shuffle emoji left: {langs}");
         assert!(!html.contains('↩'), "back emoji left: {html}");
@@ -785,7 +804,7 @@ mod tests {
 
     #[test]
     fn correction_submenu_explains_and_toggles() {
-        let on = correction_html(true);
+        let on = correction_html(true, true);
         assert!(on.contains("/l"), "manual /l note missing: {on}");
         assert!(on.contains("Выключить"), "action label missing: {on}");
         assert!(
@@ -794,11 +813,25 @@ mod tests {
                 .any(|r| r.contains("s:onoff") && r.contains("s:menu")),
             "toggle+back not paired: {on}"
         );
-        let off = correction_html(false);
+        let off = correction_html(false, true);
         assert!(off.contains("Включить"), "action label missing: {off}");
         assert!(
             off.contains("style=\"success\""),
             "cta style missing: {off}"
+        );
+    }
+
+    #[test]
+    fn correction_submenu_hints_replacement_in_private_chats() {
+        let group = correction_html(true, true);
+        assert!(
+            !group.contains("замена сообщений"),
+            "hint leaks into groups: {group}"
+        );
+        let private = correction_html(true, false);
+        assert!(
+            private.contains("замена сообщений"),
+            "hint missing in private: {private}"
         );
     }
 
