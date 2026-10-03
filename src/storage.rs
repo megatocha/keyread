@@ -14,6 +14,8 @@ pub struct ChatSettings {
     pub enabled: bool,
     /// Restricted correction targets; `None` = bot default.
     pub langs: Option<Vec<Lang>>,
+    /// Never correct into these languages.
+    pub blocked: Vec<Lang>,
     /// Wrong-layout messages are deleted and replaced with the translation.
     pub replace_messages: bool,
     pub corrections: i64,
@@ -26,9 +28,53 @@ impl Default for ChatSettings {
         Self {
             enabled: true,
             langs: None,
+            blocked: Vec::new(),
             replace_messages: true,
             corrections: 0,
             last_correction_at: None,
+        }
+    }
+}
+
+/// Personal settings of one user, edited in the DM and applied to their
+/// messages in every chat (subject to per-setting priority).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSettings {
+    /// Personal master switch; ANDed with the chat switch.
+    pub enabled: bool,
+    /// Personal target languages; used where the chat sets none.
+    pub langs: Option<Vec<Lang>>,
+    /// Personal blocklist; unioned with the chat blocklist.
+    pub blocked: Vec<Lang>,
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            langs: None,
+            blocked: Vec::new(),
+        }
+    }
+}
+
+/// Encode a language selection as sorted CSV (`None` = no restriction).
+fn encode_lang_csv(langs: Option<&[Lang]>) -> Option<String> {
+    langs.map(|l| {
+        let mut codes: Vec<String> = l.iter().map(|x| x.code().to_string()).collect();
+        codes.sort();
+        codes.join(",")
+    })
+}
+
+/// Parse a blocklist-style CSV (`None`/empty = nothing blocked).
+fn parse_lang_csv(raw: Option<String>) -> anyhow::Result<Vec<Lang>> {
+    match raw {
+        None => Ok(Vec::new()),
+        Some(raw) if raw.is_empty() => Ok(Vec::new()),
+        Some(raw) => {
+            let parsed: Result<Vec<Lang>, _> = raw.split(',').map(Lang::from_str).collect();
+            Ok(parsed?)
         }
     }
 }
@@ -62,14 +108,23 @@ impl Storage {
 
     #[allow(clippy::type_complexity)]
     pub async fn chat_settings(&self, chat_id: i64) -> anyhow::Result<ChatSettings> {
-        let row: Option<(i64, Option<String>, i64, i64, Option<String>)> = sqlx::query_as(
-            "SELECT enabled, langs, corrections, replace_messages, last_correction_at
-             FROM chat_settings WHERE chat_id = ?",
+        let row: Option<(
+            i64,
+            Option<String>,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT enabled, langs, corrections, replace_messages, last_correction_at, blocked
+              FROM chat_settings WHERE chat_id = ?",
         )
         .bind(chat_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((enabled, langs, corrections, replace_messages, last_correction_at)) = row else {
+        let Some((enabled, langs, corrections, replace_messages, last_correction_at, blocked)) =
+            row
+        else {
             return Ok(ChatSettings::default());
         };
         let langs = match langs {
@@ -84,10 +139,89 @@ impl Storage {
         Ok(ChatSettings {
             enabled: enabled != 0,
             langs,
+            blocked: parse_lang_csv(blocked)?,
             replace_messages: replace_messages != 0,
             corrections,
             last_correction_at,
         })
+    }
+
+    /// Personal settings of a user; missing row = defaults.
+    pub async fn user_settings(&self, user_id: u64) -> anyhow::Result<UserSettings> {
+        let row: Option<(i64, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT enabled, langs, blocked FROM user_settings WHERE user_id = ?")
+                .bind(user_id as i64)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((enabled, langs, blocked)) = row else {
+            return Ok(UserSettings::default());
+        };
+        let langs = match langs {
+            None => None,
+            Some(raw) if raw.is_empty() => Some(Vec::new()),
+            Some(raw) => {
+                let parsed: Result<Vec<Lang>, _> = raw.split(',').map(Lang::from_str).collect();
+                Some(parsed?)
+            }
+        };
+        Ok(UserSettings {
+            enabled: enabled != 0,
+            langs,
+            blocked: parse_lang_csv(blocked)?,
+        })
+    }
+
+    /// Store the personal master switch.
+    pub async fn set_user_enabled(&self, user_id: u64, enabled: bool) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO user_settings (user_id, enabled) VALUES (?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET enabled = excluded.enabled",
+        )
+        .bind(user_id as i64)
+        .bind(enabled)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Store the personal language restriction; `None` lifts it.
+    pub async fn set_user_langs(&self, user_id: u64, langs: Option<&[Lang]>) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO user_settings (user_id, langs) VALUES (?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET langs = excluded.langs",
+        )
+        .bind(user_id as i64)
+        .bind(encode_lang_csv(langs))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Store the personal blocklist.
+    pub async fn set_user_blocked(&self, user_id: u64, blocked: &[Lang]) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO user_settings (user_id, blocked) VALUES (?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET blocked = excluded.blocked",
+        )
+        .bind(user_id as i64)
+        .bind(encode_lang_csv(Some(blocked)))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Store the per-chat blocklist.
+    pub async fn set_blocked(&self, chat_id: i64, blocked: &[Lang]) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO chat_settings (chat_id, blocked) VALUES (?, ?)
+             ON CONFLICT(chat_id) DO UPDATE SET blocked = excluded.blocked,
+             updated_at = datetime('now')",
+        )
+        .bind(chat_id)
+        .bind(encode_lang_csv(Some(blocked)))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Per-user correction leaderboard of a chat, most frequent first.
@@ -187,11 +321,7 @@ impl Storage {
 
     /// Store the per-chat language restriction; `None` lifts it.
     pub async fn set_langs(&self, chat_id: i64, langs: Option<&[Lang]>) -> anyhow::Result<()> {
-        let raw = langs.map(|l| {
-            let mut codes: Vec<String> = l.iter().map(|x| x.code().to_string()).collect();
-            codes.sort();
-            codes.join(",")
-        });
+        let raw = encode_lang_csv(langs);
         sqlx::query(
             "INSERT INTO chat_settings (chat_id, langs) VALUES (?, ?)
              ON CONFLICT(chat_id) DO UPDATE SET langs = excluded.langs,
@@ -323,6 +453,37 @@ mod tests {
         );
         // Per chat: another chat stays empty.
         assert_eq!(st.user_top(id + 1, 5).await.unwrap(), vec![]);
+    }
+
+    #[tokio::test]
+    async fn user_settings_crud_and_blocklists() {
+        let st = tmp_storage().await;
+        let user = 777;
+        assert_eq!(
+            st.user_settings(user).await.unwrap(),
+            UserSettings::default()
+        );
+
+        st.set_user_enabled(user, false).await.unwrap();
+        st.set_user_langs(user, Some(&[Lang::Uk])).await.unwrap();
+        st.set_user_blocked(user, &[Lang::He]).await.unwrap();
+        assert_eq!(
+            st.user_settings(user).await.unwrap(),
+            UserSettings {
+                enabled: false,
+                langs: Some(vec![Lang::Uk]),
+                blocked: vec![Lang::He],
+            }
+        );
+
+        // Chat blocklist round-trips too.
+        let chat = 42;
+        assert!(st.chat_settings(chat).await.unwrap().blocked.is_empty());
+        st.set_blocked(chat, &[Lang::Uk, Lang::He]).await.unwrap();
+        assert_eq!(
+            st.chat_settings(chat).await.unwrap().blocked,
+            vec![Lang::He, Lang::Uk]
+        );
     }
 
     #[tokio::test]

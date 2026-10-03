@@ -16,6 +16,7 @@ use tracing::{info, warn};
 
 use crate::layouts::Lang;
 use crate::state::AppState;
+use crate::storage::{ChatSettings, UserSettings};
 
 use super::commands::{self, Command};
 
@@ -40,7 +41,8 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
     state.metrics.commands.fetch_add(1, Ordering::Relaxed);
     let chat_id = msg.chat.id;
     if let Command::Settings = cmd {
-        super::settings::send_menu(state, &msg.chat, Some(msg.message_id)).await;
+        let invoker = msg.from.as_deref().map(|u| u.id);
+        super::settings::send_menu(state, &msg.chat, Some(msg.message_id), invoker).await;
         return;
     }
     let answer = match cmd {
@@ -133,14 +135,27 @@ async fn handle_forced(
     if args.is_empty() {
         return "Укажите текст: /l nt,y".into();
     }
-    let langs = match state.storage.chat_settings(chat_id).await {
-        Ok(s) => s.langs,
+    // Manual lookups ignore both master switches (explicit request), but
+    // still respect target and blocked languages.
+    let chat = match state.storage.chat_settings(chat_id).await {
+        Ok(s) => s,
         Err(e) => {
-            warn!(error = %e, "chat_settings failed; using default languages");
-            None
+            warn!(error = %e, "chat_settings failed; using defaults");
+            ChatSettings::default()
         }
     };
-    match state.engine.analyze_forced(args, langs.as_deref()) {
+    let user = match author {
+        Some((id, _)) => match state.storage.user_settings(id).await {
+            Ok(u) => u,
+            Err(e) => {
+                warn!(error = %e, "user_settings failed; using defaults");
+                UserSettings::default()
+            }
+        },
+        None => UserSettings::default(),
+    };
+    let targets = effective_targets(&chat, &user, &state.cfg.enabled_langs);
+    match state.engine.analyze_forced(args, Some(&targets)) {
         Some(correction) => {
             let pair = format!("{}->{}", correction.active, correction.lang);
             record(state, chat_id, &pair, author).await;
@@ -173,7 +188,7 @@ pub async fn message(state: &AppState, msg: &Message) {
         let t = t.trim();
         t == "настройки" || t.eq_ignore_ascii_case("settings")
     }) {
-        super::settings::send_menu(state, &msg.chat, Some(msg.message_id)).await;
+        super::settings::send_menu(state, &msg.chat, Some(msg.message_id), Some(from.id)).await;
         return;
     }
 
@@ -185,6 +200,19 @@ pub async fn message(state: &AppState, msg: &Message) {
         }
     };
     if !settings.enabled {
+        return;
+    }
+    // Personal layer: the author's DM settings follow them into every
+    // chat. The personal switch can only opt out on top of the chat
+    // switch, never force corrections into a chat that disabled them.
+    let user = match state.storage.user_settings(from.id).await {
+        Ok(u) => u,
+        Err(e) => {
+            warn!(error = %e, "user_settings failed; using defaults");
+            UserSettings::default()
+        }
+    };
+    if !user.enabled {
         return;
     }
 
@@ -204,7 +232,8 @@ pub async fn message(state: &AppState, msg: &Message) {
         .metrics
         .messages_analyzed
         .fetch_add(1, Ordering::Relaxed);
-    let Some(correction) = state.engine.analyze(&text, settings.langs.as_deref()) else {
+    let targets = effective_targets(&settings, &user, &state.cfg.enabled_langs);
+    let Some(correction) = state.engine.analyze(&text, Some(&targets)) else {
         return;
     };
     info!(
@@ -248,6 +277,22 @@ pub async fn message(state: &AppState, msg: &Message) {
 
 fn is_group(chat: &Chat) -> bool {
     matches!(chat.type_field, ChatType::Group | ChatType::Supergroup)
+}
+
+/// Effective correction targets for one author's message. Priority: the
+/// chat's explicit selection wins; otherwise the author's personal
+/// selection (synced from their DM); otherwise the operator default.
+/// Either blocklist (chat or personal) removes a language outright.
+fn effective_targets(chat: &ChatSettings, user: &UserSettings, defaults: &[Lang]) -> Vec<Lang> {
+    let base: &[Lang] = chat
+        .langs
+        .as_deref()
+        .or(user.langs.as_deref())
+        .unwrap_or(defaults);
+    base.iter()
+        .filter(|l| !chat.blocked.contains(l) && !user.blocked.contains(l))
+        .copied()
+        .collect()
 }
 
 async fn record(state: &AppState, chat_id: i64, pair: &str, author: Option<(u64, String)>) {
@@ -811,6 +856,77 @@ mod tests {
     fn escape_html_escapes_specials() {
         assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
         assert_eq!(escape_html("привет"), "привет");
+    }
+
+    fn chat_with(langs: Option<Vec<Lang>>, blocked: Vec<Lang>) -> ChatSettings {
+        ChatSettings {
+            langs,
+            blocked,
+            ..Default::default()
+        }
+    }
+
+    fn user_with(langs: Option<Vec<Lang>>, blocked: Vec<Lang>) -> UserSettings {
+        UserSettings {
+            langs,
+            blocked,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn effective_targets_prefers_chat_then_user_then_default() {
+        let defaults = vec![Lang::En, Lang::Ru, Lang::Uk];
+        // Chat explicit wins over personal.
+        assert_eq!(
+            effective_targets(
+                &chat_with(Some(vec![Lang::Ru]), vec![]),
+                &user_with(Some(vec![Lang::Uk]), vec![]),
+                &defaults,
+            ),
+            vec![Lang::Ru]
+        );
+        // No chat selection: personal applies.
+        assert_eq!(
+            effective_targets(
+                &chat_with(None, vec![]),
+                &user_with(Some(vec![Lang::Uk]), vec![]),
+                &defaults,
+            ),
+            vec![Lang::Uk]
+        );
+        // Neither: operator default.
+        assert_eq!(
+            effective_targets(
+                &chat_with(None, vec![]),
+                &user_with(None, vec![]),
+                &defaults,
+            ),
+            defaults
+        );
+    }
+
+    #[test]
+    fn effective_targets_unions_blocklists() {
+        let defaults = vec![Lang::En, Lang::Ru, Lang::Uk];
+        // Either side can veto a language.
+        assert_eq!(
+            effective_targets(
+                &chat_with(None, vec![Lang::Ru]),
+                &user_with(None, vec![Lang::Uk]),
+                &defaults,
+            ),
+            vec![Lang::En]
+        );
+        // Blocking everything disables corrections.
+        assert_eq!(
+            effective_targets(
+                &chat_with(None, vec![]),
+                &user_with(None, defaults.clone()),
+                &defaults,
+            ),
+            Vec::<Lang>::new()
+        );
     }
 
     #[test]

@@ -17,7 +17,52 @@ use tracing::warn;
 
 use crate::layouts::Lang;
 use crate::state::AppState;
-use crate::storage::ChatSettings;
+use crate::storage::{ChatSettings, UserSettings};
+
+/// Which config the menu edits: the chat's shared config (groups, admins
+/// only) or the user's personal config (DM with the bot, always allowed).
+/// The DM switch follows the user into every chat, subject to per-setting
+/// priority (personal correction switch, group languages/replacement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    Chat,
+    User,
+}
+
+fn layer_of(chat: &Chat) -> Layer {
+    if matches!(chat.type_field, frankenstein::types::ChatType::Private) {
+        Layer::User
+    } else {
+        Layer::Chat
+    }
+}
+
+/// What one menu screen shows, regardless of the layer it edits.
+struct MenuData {
+    enabled: bool,
+    langs: Option<Vec<Lang>>,
+    blocked: Vec<Lang>,
+}
+
+impl From<&ChatSettings> for MenuData {
+    fn from(s: &ChatSettings) -> Self {
+        Self {
+            enabled: s.enabled,
+            langs: s.langs.clone(),
+            blocked: s.blocked.clone(),
+        }
+    }
+}
+
+impl From<&UserSettings> for MenuData {
+    fn from(s: &UserSettings) -> Self {
+        Self {
+            enabled: s.enabled,
+            langs: s.langs.clone(),
+            blocked: s.blocked.clone(),
+        }
+    }
+}
 
 fn lang_label(lang: Lang) -> &'static str {
     match lang {
@@ -32,10 +77,10 @@ fn lang_label(lang: Lang) -> &'static str {
     }
 }
 
-/// The languages the chat's selection actually resolves to, clipped to the
+/// The selection a language list actually resolves to, clipped to the
 /// globally enabled set.
-fn effective_langs(settings: &ChatSettings, enabled: &[Lang]) -> Vec<Lang> {
-    match &settings.langs {
+fn effective_langs(langs: Option<&[Lang]>, enabled: &[Lang]) -> Vec<Lang> {
+    match langs {
         None => enabled.to_vec(),
         Some(list) => list
             .iter()
@@ -59,11 +104,8 @@ fn langs_label(effective: &[Lang], enabled: &[Lang]) -> String {
         .join(", ")
 }
 
-fn lang_selected(settings: &ChatSettings, lang: Lang) -> bool {
-    settings
-        .langs
-        .as_ref()
-        .is_none_or(|langs| langs.contains(&lang))
+fn lang_selected(langs: Option<&[Lang]>, lang: Lang) -> bool {
+    langs.is_none_or(|list| list.contains(&lang))
 }
 
 fn button_row(buttons: &str, align: &str) -> String {
@@ -175,16 +217,35 @@ fn last_seen(raw: &str) -> String {
 }
 
 /// Send a fresh settings menu as a rich-message reply (invoked by /settings
-/// or the "настройки" text alias). Actions live in native in-message buttons
-/// (Bot API 10.3), details stay editable via `editMessageText`.
-pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>) {
-    let settings = state
-        .storage
-        .chat_settings(chat.id)
-        .await
-        .unwrap_or_default();
+/// or the "настройки" text alias). In a DM it edits the caller's personal
+/// layer (always allowed); elsewhere the chat layer. Actions live in native
+/// in-message buttons (Bot API 10.3), details stay editable via
+/// `editMessageText`.
+pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>, invoker: Option<u64>) {
+    let layer = layer_of(chat);
     let is_group = is_group_chat(chat);
-    let html = root_html(&settings, &state.cfg.enabled_langs, is_group);
+    let (menu, replace) = match layer {
+        Layer::User => {
+            // Private chat id coincides with the user id; prefer the
+            // explicit invoker when present.
+            let user = state
+                .storage
+                .user_settings(invoker.unwrap_or(chat.id as u64))
+                .await
+                .unwrap_or_default();
+            (MenuData::from(&user), None)
+        }
+        Layer::Chat => {
+            let settings = state
+                .storage
+                .chat_settings(chat.id)
+                .await
+                .unwrap_or_default();
+            let replace = is_group.then_some(settings.replace_messages);
+            (MenuData::from(&settings), replace)
+        }
+    };
+    let html = root_html(&menu, &state.cfg.enabled_langs, replace);
     let rich_message = InputRichMessage::builder().html(html).build();
     let params = SendRichMessageParams::builder()
         .chat_id(chat.id)
@@ -210,15 +271,16 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>) {
 
 /// Root settings view: one quiet line per setting, each opening a submenu
 /// with a full explanation. No state tables, no inline details — the value
-/// shown on each button is the current state.
-fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> String {
-    let effective = effective_langs(settings, enabled);
+/// shown on each button is the current state. `replace` is `Some` only for
+/// the chat layer in groups (replacement is a group behavior).
+fn root_html(menu: &MenuData, enabled: &[Lang], replace: Option<bool>) -> String {
+    let effective = effective_langs(menu.langs.as_deref(), enabled);
     let label = langs_label(&effective, enabled);
     let mut html = String::from("<h3>⚙️ Настройки</h3>");
     html.push_str("<p>Что бот делает с сообщениями в неверной раскладке.</p>");
     // First row: correction + languages; second row: replacement + stats.
     // All rows are left-aligned, Close is gone.
-    let on_label = if settings.enabled {
+    let on_label = if menu.enabled {
         "🔎 Исправление: вкл."
     } else {
         "🔎 Исправление: выкл."
@@ -227,8 +289,8 @@ fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> Strin
     let langs_btn = callback_button(&format!("🎯 Языки: {label}"), "s:langs", None);
     html.push_str(&button_row(&format!("{on_btn}{langs_btn}"), "left"));
     let stats_btn = callback_button("📊 Статистика", "s:stats", Some("link"));
-    if is_group {
-        let replace_label = if settings.replace_messages {
+    if let Some(replace) = replace {
+        let replace_label = if replace {
             "✂️ Замена: вкл."
         } else {
             "✂️ Замена: выкл."
@@ -242,9 +304,9 @@ fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> Strin
 }
 
 /// "Исправление" submenu: what the bot actually does, stated plainly.
-/// In private chats a hint points at the group-only replacement, which is
-/// otherwise invisible there.
-fn correction_html(on: bool, is_group: bool) -> String {
+/// The personal layer acts only for the invoker, in every chat; the chat
+/// layer acts for the whole chat.
+fn correction_html(on: bool, layer: Layer, is_group: bool) -> String {
     let mut html = String::from("<h3>🔎 Автоматическое исправление раскладки</h3>");
     html.push_str(
         "<p>Если сообщение набрано в неверной раскладке — например, \
@@ -258,6 +320,9 @@ fn correction_html(on: bool, is_group: bool) -> String {
         );
     } else {
         html.push_str("<p>Замена сообщений доступна только в группах.</p>");
+    }
+    if layer == Layer::User {
+        html.push_str("<p>Настройка личная: действует только для вас — во всех чатах.</p>");
     }
     let (label, style) = if on {
         ("Выключить", Some("danger"))
@@ -358,7 +423,7 @@ fn bar(count: i64, max: i64) -> String {
     "█".repeat(width.min(10))
 }
 
-fn langs_html(settings: &ChatSettings, enabled: &[Lang]) -> String {
+fn langs_html(menu: &MenuData, enabled: &[Lang]) -> String {
     let mut html = String::from("<h3>🎯 Языки перевода</h3>");
     html.push_str(
         "<p>В какие языки бот переводит. Чем меньше список, тем меньше ложных \
@@ -367,7 +432,7 @@ fn langs_html(settings: &ChatSettings, enabled: &[Lang]) -> String {
     let mut row = String::new();
     let mut in_row = 0;
     for lang in enabled {
-        let selected = lang_selected(settings, *lang);
+        let selected = lang_selected(menu.langs.as_deref(), *lang);
         let mark = if selected { "✅" } else { "▫️" };
         row.push_str(&callback_button(
             &format!("{mark} {}", lang_label(*lang)),
@@ -385,12 +450,60 @@ fn langs_html(settings: &ChatSettings, enabled: &[Lang]) -> String {
     if !row.is_empty() {
         html.push_str(&button_row(&row, "left"));
     }
+    let blocked_label = if menu.blocked.is_empty() {
+        "нет".to_string()
+    } else {
+        menu.blocked
+            .iter()
+            .map(|l| l.code())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    html.push_str(&button_row(
+        &callback_button(&format!("🚫 Исключения: {blocked_label}"), "s:blocks", None),
+        "left",
+    ));
     html.push_str(&button_row(
         &format!(
             "{}{}",
             callback_button("◄  Назад", "s:menu", Some("link")),
             callback_button("⇄ Переключить всё", "s:flip", Some("primary")),
         ),
+        "left",
+    ));
+    html
+}
+
+/// Blocked-languages view: every language the bot must never correct
+/// into, for deliberate language mixing.
+fn blocks_html(blocked: &[Lang], enabled: &[Lang]) -> String {
+    let mut html = String::from("<h3>🚫 Исключения</h3>");
+    html.push_str(
+        "<p>Языки, которые бот не исправляет никогда — даже если текст похож \
+         на опечатку. Подходит для осознанного смешения языков.</p>",
+    );
+    let mut row = String::new();
+    let mut in_row = 0;
+    for lang in enabled {
+        let excluded = blocked.contains(lang);
+        let mark = if excluded { "✅" } else { "▫️" };
+        row.push_str(&callback_button(
+            &format!("{mark} {}", lang_label(*lang)),
+            &format!("s:block:{}", lang.code()),
+            excluded.then_some("success"),
+        ));
+        in_row += 1;
+        if in_row == 2 {
+            html.push_str(&button_row(&row, "left"));
+            row.clear();
+            in_row = 0;
+        }
+    }
+    if !row.is_empty() {
+        html.push_str(&button_row(&row, "left"));
+    }
+    html.push_str(&button_row(
+        &callback_button("◄  Назад", "s:menu", Some("link")),
         "left",
     ));
     html
@@ -424,6 +537,8 @@ pub enum MenuAction {
     OpenLangs,
     ToggleLang(Lang),
     FlipAll,
+    OpenBlocks,
+    ToggleBlock(Lang),
     Stats,
     Root,
     Close,
@@ -441,11 +556,33 @@ fn parse_action(data: &str) -> Option<MenuAction> {
         "replacement" => Some(MenuAction::OpenReplacement),
         "langs" => Some(MenuAction::OpenLangs),
         "flip" => Some(MenuAction::FlipAll),
+        "blocks" => Some(MenuAction::OpenBlocks),
+        "block" => Some(MenuAction::ToggleBlock(parts.get(2)?.parse::<Lang>().ok()?)),
         "stats" => Some(MenuAction::Stats),
         "menu" => Some(MenuAction::Root),
         "close" => Some(MenuAction::Close),
         "lang" => Some(MenuAction::ToggleLang(parts.get(2)?.parse::<Lang>().ok()?)),
         _ => None,
+    }
+}
+
+/// Load the menu data for whichever layer this chat edits.
+async fn load_menu(state: &AppState, layer: Layer, chat_id: i64, user_id: u64) -> MenuData {
+    match layer {
+        Layer::User => MenuData::from(
+            &state
+                .storage
+                .user_settings(user_id)
+                .await
+                .unwrap_or_default(),
+        ),
+        Layer::Chat => MenuData::from(
+            &state
+                .storage
+                .chat_settings(chat_id)
+                .await
+                .unwrap_or_default(),
+        ),
     }
 }
 
@@ -471,9 +608,10 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
         }
         return;
     };
-    // Chat settings may only be changed by chat administrators (in private
-    // chats the user is effectively the owner).
-    if !can_manage_settings(state, &message.chat, &q.from).await {
+    // Personal settings belong to the invoker (it's their DM); chat
+    // settings may only be changed by chat administrators.
+    let layer = layer_of(&message.chat);
+    if layer == Layer::Chat && !can_manage_settings(state, &message.chat, &q.from).await {
         let params = AnswerCallbackQueryParams::builder()
             .callback_query_id(q.id.clone())
             .text("⚠️ Настройки может изменить только администратор")
@@ -487,12 +625,10 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
 
     let chat_id = message.chat.id;
     let menu_message_id = message.message_id;
+    let user_id = q.from.id;
     let enabled_langs = state.cfg.enabled_langs.clone();
-    let settings = state
-        .storage
-        .chat_settings(chat_id)
-        .await
-        .unwrap_or_default();
+    let is_group = is_group_chat(&message.chat);
+    let menu = load_menu(state, layer, chat_id, user_id).await;
 
     match action {
         MenuAction::OpenCorrection => {
@@ -500,25 +636,36 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 state,
                 chat_id,
                 menu_message_id,
-                correction_html(settings.enabled, is_group_chat(&message.chat)),
+                correction_html(menu.enabled, layer, is_group),
             )
             .await;
             ack(state, q).await;
         }
         MenuAction::OpenReplacement => {
-            // The button is hidden in private chats, but a stale menu may
-            // still carry it — fall back to the root view there.
-            let html = if is_group_chat(&message.chat) {
-                replacement_html(settings.replace_messages)
-            } else {
-                root_html(&settings, &enabled_langs, false)
+            // Replacement is a group behavior: the button is hidden in
+            // private chats, but a stale menu may still carry it.
+            let html = match layer {
+                Layer::Chat if is_group => {
+                    let replace = state
+                        .storage
+                        .chat_settings(chat_id)
+                        .await
+                        .map(|s| s.replace_messages)
+                        .unwrap_or(true);
+                    replacement_html(replace)
+                }
+                _ => root_html(&menu, &enabled_langs, None),
             };
             refresh(state, chat_id, menu_message_id, html).await;
             ack(state, q).await;
         }
         MenuAction::ToggleEnabled => {
-            let enabled = !settings.enabled;
-            if let Err(e) = state.storage.set_enabled(chat_id, enabled).await {
+            let enabled = !menu.enabled;
+            let stored = match layer {
+                Layer::User => state.storage.set_user_enabled(user_id, enabled).await,
+                Layer::Chat => state.storage.set_enabled(chat_id, enabled).await,
+            };
+            if let Err(e) = stored {
                 error_answer(state, q, e).await;
                 return;
             }
@@ -526,7 +673,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 state,
                 chat_id,
                 menu_message_id,
-                correction_html(enabled, is_group_chat(&message.chat)),
+                correction_html(enabled, layer, is_group),
             )
             .await;
             let params = AnswerCallbackQueryParams::builder()
@@ -541,7 +688,25 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
             }
         }
         MenuAction::ToggleReplacement => {
-            let replace = !settings.replace_messages;
+            // Chat-only: a stale DM menu may still carry the button.
+            if layer != Layer::Chat {
+                refresh(
+                    state,
+                    chat_id,
+                    menu_message_id,
+                    root_html(&menu, &enabled_langs, None),
+                )
+                .await;
+                ack(state, q).await;
+                return;
+            }
+            let current = state
+                .storage
+                .chat_settings(chat_id)
+                .await
+                .map(|s| s.replace_messages)
+                .unwrap_or(true);
+            let replace = !current;
             if let Err(e) = state.storage.set_replace_messages(chat_id, replace).await {
                 error_answer(state, q, e).await;
                 return;
@@ -561,10 +726,15 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
         MenuAction::Stats => {
             let stats = state.storage.pair_stats(chat_id).await.unwrap_or_default();
             let top = state.storage.user_top(chat_id, 5).await.unwrap_or_default();
+            let chat = state
+                .storage
+                .chat_settings(chat_id)
+                .await
+                .unwrap_or_default();
             let html = stats_html(
                 &stats,
-                settings.corrections,
-                settings.last_correction_at.as_deref(),
+                chat.corrections,
+                chat.last_correction_at.as_deref(),
                 &top,
             );
             refresh(state, chat_id, menu_message_id, html).await;
@@ -572,23 +742,42 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
         }
         MenuAction::OpenLangs | MenuAction::Root => {
             let html = if action == MenuAction::Root {
-                root_html(&settings, &enabled_langs, is_group_chat(&message.chat))
+                let replace = match layer {
+                    Layer::Chat if is_group => Some(
+                        state
+                            .storage
+                            .chat_settings(chat_id)
+                            .await
+                            .map(|s| s.replace_messages)
+                            .unwrap_or(true),
+                    ),
+                    _ => None,
+                };
+                root_html(&menu, &enabled_langs, replace)
             } else {
-                langs_html(&settings, &enabled_langs)
+                langs_html(&menu, &enabled_langs)
             };
             refresh(state, chat_id, menu_message_id, html).await;
             ack(state, q).await;
         }
         MenuAction::ToggleLang(lang) => {
-            let (settings, toast) =
-                match toggle_lang(state, chat_id, &settings, &enabled_langs, lang).await {
-                    Ok(result) => result,
-                    Err(e) => {
-                        error_answer(state, q, e).await;
-                        return;
-                    }
-                };
-            let html = langs_html(&settings, &enabled_langs);
+            let (new_langs, toast) =
+                compute_toggle_lang(&enabled_langs, menu.langs.as_deref(), lang);
+            let stored = match layer {
+                Layer::User => {
+                    state
+                        .storage
+                        .set_user_langs(user_id, new_langs.as_deref())
+                        .await
+                }
+                Layer::Chat => state.storage.set_langs(chat_id, new_langs.as_deref()).await,
+            };
+            if let Err(e) = stored {
+                error_answer(state, q, e).await;
+                return;
+            }
+            let menu = load_menu(state, layer, chat_id, user_id).await;
+            let html = langs_html(&menu, &enabled_langs);
             refresh(state, chat_id, menu_message_id, html).await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
@@ -601,21 +790,52 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
         MenuAction::FlipAll => {
             // Invert the checkboxes: "all selected" (no restriction) flips to
             // "none selected", a partial set flips to its complement.
-            let new_langs = invert_langs(settings.langs.as_deref(), &enabled_langs);
-            if let Err(e) = state.storage.set_langs(chat_id, new_langs.as_deref()).await {
+            let new_langs = invert_langs(menu.langs.as_deref(), &enabled_langs);
+            let stored = match layer {
+                Layer::User => {
+                    state
+                        .storage
+                        .set_user_langs(user_id, new_langs.as_deref())
+                        .await
+                }
+                Layer::Chat => state.storage.set_langs(chat_id, new_langs.as_deref()).await,
+            };
+            if let Err(e) = stored {
                 error_answer(state, q, e).await;
                 return;
             }
-            let settings = state
-                .storage
-                .chat_settings(chat_id)
-                .await
-                .unwrap_or_default();
-            let html = langs_html(&settings, &enabled_langs);
+            let menu = load_menu(state, layer, chat_id, user_id).await;
+            let html = langs_html(&menu, &enabled_langs);
             refresh(state, chat_id, menu_message_id, html).await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
-                .text(flip_toast(settings.langs.as_deref()))
+                .text(flip_toast(menu.langs.as_deref()))
+                .build();
+            if let Err(e) = state.api.answer_callback_query(&params).await {
+                warn!(error = %e, "answer_callback_query failed");
+            }
+        }
+        MenuAction::OpenBlocks => {
+            let html = blocks_html(&menu.blocked, &enabled_langs);
+            refresh(state, chat_id, menu_message_id, html).await;
+            ack(state, q).await;
+        }
+        MenuAction::ToggleBlock(lang) => {
+            let (blocked, toast) = compute_toggle_blocked(&menu.blocked, lang);
+            let stored = match layer {
+                Layer::User => state.storage.set_user_blocked(user_id, &blocked).await,
+                Layer::Chat => state.storage.set_blocked(chat_id, &blocked).await,
+            };
+            if let Err(e) = stored {
+                error_answer(state, q, e).await;
+                return;
+            }
+            let menu = load_menu(state, layer, chat_id, user_id).await;
+            let html = blocks_html(&menu.blocked, &enabled_langs);
+            refresh(state, chat_id, menu_message_id, html).await;
+            let params = AnswerCallbackQueryParams::builder()
+                .callback_query_id(q.id.clone())
+                .text(toast)
                 .build();
             if let Err(e) = state.api.answer_callback_query(&params).await {
                 warn!(error = %e, "answer_callback_query failed");
@@ -662,19 +882,17 @@ pub(crate) async fn can_manage_settings(state: &AppState, chat: &Chat, user: &Us
     }
 }
 
-/// Toggle one language in the chat's target-language restriction.
-/// Returns the updated settings and a toast text.
-async fn toggle_lang(
-    state: &AppState,
-    chat_id: i64,
-    settings: &ChatSettings,
+/// Toggle one language in a target-language restriction.
+/// Returns the new selection and a toast text.
+fn compute_toggle_lang(
     enabled: &[Lang],
+    current: Option<&[Lang]>,
     lang: Lang,
-) -> Result<(ChatSettings, String), anyhow::Error> {
+) -> (Option<Vec<Lang>>, String) {
     let code = lang.code();
     // In "all" mode (langs = None) deselecting one language starts the
     // restriction with everything else.
-    let (new_langs, toast) = match &settings.langs {
+    match current {
         None => (
             Some(
                 enabled
@@ -686,7 +904,7 @@ async fn toggle_lang(
             format!("🎯 {code}: убран"),
         ),
         Some(list) => {
-            let mut langs = list.clone();
+            let mut langs = list.to_vec();
             if let Some(pos) = langs.iter().position(|l| *l == lang) {
                 langs.remove(pos);
                 // An empty selection is a valid state ("переводим никуда"),
@@ -703,13 +921,22 @@ async fn toggle_lang(
                 }
             }
         }
+    }
+}
+
+/// Toggle one language in the blocklist. Returns the new list and a toast.
+fn compute_toggle_blocked(current: &[Lang], lang: Lang) -> (Vec<Lang>, String) {
+    let mut out = current.to_vec();
+    let toast = if let Some(pos) = out.iter().position(|l| *l == lang) {
+        out.remove(pos);
+        format!("🚫 {}: разблокирован", lang.code())
+    } else {
+        out.push(lang);
+        out.sort();
+        out.dedup();
+        format!("🚫 {}: заблокирован", lang.code())
     };
-    state
-        .storage
-        .set_langs(chat_id, new_langs.as_deref())
-        .await?;
-    let settings = state.storage.chat_settings(chat_id).await?;
-    Ok((settings, toast))
+    (out, toast)
 }
 
 /// Invert the language selection for "Переключить всё": all ↔ none, a
@@ -793,6 +1020,11 @@ mod tests {
         assert_eq!(parse_action("s:langs"), Some(MenuAction::OpenLangs));
         assert_eq!(parse_action("s:menu"), Some(MenuAction::Root));
         assert_eq!(parse_action("s:flip"), Some(MenuAction::FlipAll));
+        assert_eq!(parse_action("s:blocks"), Some(MenuAction::OpenBlocks));
+        assert_eq!(
+            parse_action("s:block:uk"),
+            Some(MenuAction::ToggleBlock(Lang::Uk))
+        );
         assert_eq!(
             parse_action("s:replace"),
             Some(MenuAction::ToggleReplacement)
@@ -829,9 +1061,17 @@ mod tests {
         html.split("<tg-button-row").skip(1).collect()
     }
 
+    fn sample_menu() -> MenuData {
+        MenuData {
+            enabled: true,
+            langs: None,
+            blocked: Vec::new(),
+        }
+    }
+
     #[test]
     fn root_html_is_minimal_and_opens_submenus() {
-        let html = root_html(&ChatSettings::default(), &sample_langs(), true);
+        let html = root_html(&sample_menu(), &sample_langs(), Some(true));
         assert!(html.contains("<h3>"), "heading missing: {html}");
         assert!(!html.contains("<table"), "no state table on root: {html}");
         assert!(
@@ -875,7 +1115,7 @@ mod tests {
 
     #[test]
     fn root_html_in_private_chat_hides_replace_row() {
-        let html = root_html(&ChatSettings::default(), &sample_langs(), false);
+        let html = root_html(&sample_menu(), &sample_langs(), None);
         assert!(!html.contains("s:replacement"), "replace leaked: {html}");
         assert!(!html.contains("s:replace"), "replace leaked: {html}");
         assert!(!html.contains("disabled"), "no disabled clutter: {html}");
@@ -889,12 +1129,12 @@ mod tests {
 
     #[test]
     fn root_html_shows_short_off_labels() {
-        let settings = ChatSettings {
+        let menu = MenuData {
             enabled: false,
-            replace_messages: false,
-            ..Default::default()
+            langs: None,
+            blocked: Vec::new(),
         };
-        let html = root_html(&settings, &sample_langs(), true);
+        let html = root_html(&menu, &sample_langs(), Some(false));
         assert!(html.contains("выкл."), "short off label missing: {html}");
         assert!(!html.contains("выключено"), "long label left: {html}");
         assert!(!html.contains("выключена"), "long label left: {html}");
@@ -902,9 +1142,9 @@ mod tests {
 
     #[test]
     fn navigation_uses_minimal_symbols() {
-        let html = root_html(&ChatSettings::default(), &sample_langs(), true);
+        let html = root_html(&sample_menu(), &sample_langs(), Some(true));
         assert!(!html.contains("Закрыть"), "close gone: {html}");
-        let langs = langs_html(&ChatSettings::default(), &sample_langs());
+        let langs = langs_html(&sample_menu(), &sample_langs());
         assert!(langs.contains("◄  Назад"), "back label: {langs}");
         assert!(langs.contains("⇄ Переключить всё"), "flip label: {langs}");
         assert!(!langs.contains('🔀'), "shuffle emoji left: {langs}");
@@ -913,7 +1153,7 @@ mod tests {
 
     #[test]
     fn correction_submenu_explains_and_toggles() {
-        let on = correction_html(true, true);
+        let on = correction_html(true, Layer::Chat, true);
         assert!(on.contains("z pfvtnbk"), "example missing: {on}");
         assert!(on.contains("Выключить"), "action label missing: {on}");
         assert!(on.contains("style=\"danger\""), "disable is red: {on}");
@@ -925,7 +1165,7 @@ mod tests {
             }),
             "back before toggle: {on}"
         );
-        let off = correction_html(false, true);
+        let off = correction_html(false, Layer::Chat, true);
         assert!(off.contains("Включить"), "action label missing: {off}");
         assert!(
             off.contains("style=\"success\""),
@@ -935,15 +1175,23 @@ mod tests {
 
     #[test]
     fn correction_submenu_hints_replacement_in_private_chats() {
-        let group = correction_html(true, true);
+        let group = correction_html(true, Layer::Chat, true);
         assert!(
             !group.contains("только в группах"),
             "hint leaks into groups: {group}"
         );
-        let private = correction_html(true, false);
+        let private = correction_html(true, Layer::User, false);
         assert!(
             private.contains("Замена сообщений доступна только в группах."),
             "hint missing in private: {private}"
+        );
+        assert!(
+            private.contains("только для вас"),
+            "personal scope missing: {private}"
+        );
+        assert!(
+            !group.contains("только для вас"),
+            "personal scope leaks into groups: {group}"
         );
     }
 
@@ -971,12 +1219,16 @@ mod tests {
 
     #[test]
     fn langs_html_has_per_lang_callbacks_and_success_marks() {
-        let html = langs_html(&ChatSettings::default(), &sample_langs());
+        let html = langs_html(&sample_menu(), &sample_langs());
         assert!(html.contains("data=\"s:lang:en\""));
         assert!(html.contains("data=\"s:lang:ru\""));
         assert!(html.contains("style=\"success\""), "selected mark missing");
         assert!(html.contains("data=\"s:flip\""));
         assert!(html.contains("data=\"s:menu\""));
+        assert!(
+            html.contains("data=\"s:blocks\""),
+            "exceptions entry missing"
+        );
         assert!(!html.contains("data=\"s:close\""), "no close in submenu");
     }
 
@@ -995,7 +1247,7 @@ mod tests {
         assert!(html.contains("data=\"s:menu\""));
         assert!(!html.contains("data=\"s:close\""), "no close in submenu");
         let empty = stats_html(&[], 0, None, &[]);
-        assert!(empty.contains("Пока пусто"));
+        assert!(empty.contains("Статистика пока отсутствует"));
         assert!(
             !empty.contains("Чаще всех"),
             "no empty leaderboard: {empty}"
@@ -1067,6 +1319,48 @@ mod tests {
         // …and a full explicit set collapses to "all", not to a listing.
         assert_eq!(invert_langs(Some(&[Lang::En, Lang::Ru]), &enabled), None);
         assert_eq!(flip_toast(None), "🌍 Выбраны все языки");
+    }
+
+    #[test]
+    fn blocks_view_toggles_back_to_langs() {
+        let enabled = vec![Lang::En, Lang::Ru, Lang::Uk];
+        let html = blocks_html(&[Lang::Uk], &enabled);
+        assert!(html.contains("data=\"s:block:en\""));
+        assert!(html.contains("data=\"s:block:uk\""));
+        // Blocked language is checked, the other is not.
+        assert!(html.contains("style=\"success\""), "marked missing: {html}");
+        assert!(html.contains("data=\"s:menu\""), "back missing: {html}");
+        let clean = blocks_html(&[], &enabled);
+        assert!(!clean.contains("style=\"success\""), "{clean}");
+    }
+
+    #[test]
+    fn compute_toggle_blocked_adds_and_removes() {
+        let (blocked, toast) = compute_toggle_blocked(&[], Lang::Uk);
+        assert_eq!(blocked, vec![Lang::Uk]);
+        assert!(toast.contains("заблокирован"), "{toast}");
+        let (blocked, toast) = compute_toggle_blocked(&[Lang::Uk, Lang::Ru], Lang::Uk);
+        assert_eq!(blocked, vec![Lang::Ru]);
+        assert!(toast.contains("разблокирован"), "{toast}");
+    }
+
+    #[test]
+    fn menu_data_comes_from_either_layer() {
+        let chat = ChatSettings {
+            enabled: false,
+            replace_messages: true,
+            ..Default::default()
+        };
+        let from_chat = MenuData::from(&chat);
+        assert!(!from_chat.enabled);
+        let user = UserSettings {
+            enabled: true,
+            langs: Some(vec![Lang::Uk]),
+            blocked: vec![Lang::He],
+        };
+        let from_user = MenuData::from(&user);
+        assert_eq!(from_user.langs, Some(vec![Lang::Uk]));
+        assert_eq!(from_user.blocked, vec![Lang::He]);
     }
 
     #[test]
