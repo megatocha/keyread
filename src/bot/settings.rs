@@ -479,8 +479,7 @@ fn langs_html(menu: &MenuData, enabled: &[Lang]) -> String {
 fn blocks_html(blocked: &[Lang], enabled: &[Lang]) -> String {
     let mut html = String::from("<h3>🚫 Исключения</h3>");
     html.push_str(
-        "<p>Языки, которые бот не исправляет никогда — даже если текст похож \
-         на опечатку. Подходит для осознанного смешения языков.</p>",
+        "<p>Языки, которые бот не исправляет никогда. Подходит для осознанного смешения языков.</p>",
     );
     let mut row = String::new();
     let mut in_row = 0;
@@ -503,7 +502,7 @@ fn blocks_html(blocked: &[Lang], enabled: &[Lang]) -> String {
         html.push_str(&button_row(&row, "left"));
     }
     html.push_str(&button_row(
-        &callback_button("◄  Назад", "s:menu", Some("link")),
+        &callback_button("◄  Назад", "s:langs", Some("link")),
         "left",
     ));
     html
@@ -1329,7 +1328,14 @@ mod tests {
         assert!(html.contains("data=\"s:block:uk\""));
         // Blocked language is checked, the other is not.
         assert!(html.contains("style=\"success\""), "marked missing: {html}");
-        assert!(html.contains("data=\"s:menu\""), "back missing: {html}");
+        assert!(
+            html.contains("data=\"s:langs\""),
+            "back to langs missing: {html}"
+        );
+        assert!(
+            !html.contains("data=\"s:menu\""),
+            "must not jump to root: {html}"
+        );
         let clean = blocks_html(&[], &enabled);
         assert!(!clean.contains("style=\"success\""), "{clean}");
     }
