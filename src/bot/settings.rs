@@ -276,8 +276,8 @@ fn correction_html(on: bool, is_group: bool) -> String {
     html.push_str(&button_row(
         &format!(
             "{}{}",
-            callback_button(label, "s:onoff", style),
             callback_button("🠔 Назад", "s:menu", Some("link")),
+            callback_button(label, "s:onoff", style),
         ),
         "left",
     ));
@@ -306,8 +306,8 @@ fn replacement_html(replace: bool) -> String {
     html.push_str(&button_row(
         &format!(
             "{}{}",
-            callback_button(label, "s:replace", style),
             callback_button("🠔 Назад", "s:menu", Some("link")),
+            callback_button(label, "s:replace", style),
         ),
         "left",
     ));
@@ -884,10 +884,12 @@ mod tests {
         assert!(on.contains("/l"), "manual /l note missing: {on}");
         assert!(on.contains("Выключить"), "action label missing: {on}");
         assert!(
-            rows(&on)
-                .iter()
-                .any(|r| r.contains("s:onoff") && r.contains("s:menu")),
-            "toggle+back not paired: {on}"
+            rows(&on).iter().any(|r| {
+                r.contains("s:onoff")
+                    && r.contains("s:menu")
+                    && r.find("s:menu") < r.find("s:onoff")
+            }),
+            "back before toggle: {on}"
         );
         let off = correction_html(false, true);
         assert!(off.contains("Включить"), "action label missing: {off}");
@@ -919,10 +921,12 @@ mod tests {
             "rights note missing: {html}"
         );
         assert!(
-            rows(&html)
-                .iter()
-                .any(|r| r.contains("s:replace") && r.contains("s:menu")),
-            "toggle+back not paired: {html}"
+            rows(&html).iter().any(|r| {
+                r.contains("s:replace")
+                    && r.contains("s:menu")
+                    && r.find("s:menu") < r.find("s:replace")
+            }),
+            "back before toggle: {html}"
         );
         assert!(
             !html.contains("data=\"s:close\""),
