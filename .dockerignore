@@ -8,3 +8,4 @@ debug_out.txt
 tmp_*
 *.md
 scripts/
+!scripts/cargo-bar.sh

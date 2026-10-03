@@ -10,12 +10,13 @@ RUN apk add --no-cache musl-dev
 # Dependency layer: build with a stub main so dependency artifacts are
 # compiled once and reused from the BuildKit cache (registry + target are
 # cache mounts, so they survive COPY invalidations and keep no bulk in
-# image layers).
-COPY Cargo.toml Cargo.lock ./
+# image layers). cargo-bar.sh prints progress snapshots (cargo itself
+# has no compile progress bar).
+COPY Cargo.toml Cargo.lock scripts/cargo-bar.sh ./
 RUN mkdir -p src && echo "fn main() {}" > src/main.rs
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
-    cargo build --release --locked
+    sh ./cargo-bar.sh cargo build --release --locked
 
 # Application layer: only the bot crate itself recompiles here.
 COPY src src
@@ -24,7 +25,8 @@ COPY migrations migrations
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     touch src/main.rs \
-    && cargo build --release --locked \
+    && rm -f target/release/keyread \
+    && sh ./cargo-bar.sh cargo build --release --locked \
     && cp target/release/keyread /usr/local/bin/keyread
 
 # ---- runtime stage ----
