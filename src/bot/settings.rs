@@ -93,6 +93,87 @@ fn is_group_chat(chat: &Chat) -> bool {
     )
 }
 
+/// Human "time ago" in Russian, abbreviated so no pluralization is needed.
+/// Pure function of two unix timestamps (seconds) for testability.
+fn relative_ru(now_unix: i64, then_unix: i64) -> String {
+    const MIN: i64 = 60;
+    const HOUR: i64 = 3600;
+    const DAY: i64 = 86_400;
+    match now_unix.saturating_sub(then_unix) {
+        d if d < 10 => "только что".into(),
+        d if d < MIN => format!("{d} сек. назад"),
+        d if d < HOUR => format!("{} мин. назад", d / MIN),
+        d if d < DAY => format!("{} ч. назад", d / HOUR),
+        d if d < 30 * DAY => format!("{} дн. назад", d / DAY),
+        d if d < 365 * DAY => format!("{} мес. назад", d / (30 * DAY)),
+        d => format!("{} г. назад", d / (365 * DAY)),
+    }
+}
+
+/// Days since the Unix epoch (Howard Hinnant's days-from-civil). Needed
+/// because the bot has no date-time dependency; inputs are validated by the
+/// caller.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Parse SQLite `datetime('now')` (`YYYY-MM-DD HH:MM:SS`, UTC) into a unix
+/// timestamp. Returns `None` for anything else.
+fn parse_sqlite_utc(s: &str) -> Option<i64> {
+    let (date, time) = s.split_once(' ')?;
+    let mut d = date.split('-');
+    let (y, m, day): (i64, i64, i64) = (
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+        d.next()?.parse().ok()?,
+    );
+    if d.next().is_some() {
+        return None;
+    }
+    let mut t = time.split(':');
+    let (hh, mm, ss): (i64, i64, i64) = (
+        t.next()?.parse().ok()?,
+        t.next()?.parse().ok()?,
+        t.next()?.parse().ok()?,
+    );
+    if t.next().is_some() {
+        return None;
+    }
+    if !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    Some(days_from_civil(y, m, day) * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+/// "Последняя:" value: a native `<tg-time format="r">` entity (the client
+/// renders it relative to now, in its own locale, and keeps it live) with
+/// our server-side relative string as the fallback text for old clients.
+/// Unparseable input falls back to the raw timestamp as before.
+fn last_seen(raw: &str) -> String {
+    match parse_sqlite_utc(raw) {
+        Some(ts) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(ts);
+            format!(
+                "<tg-time unix=\"{ts}\" format=\"r\">{}</tg-time>",
+                escape_html(&relative_ru(now, ts))
+            )
+        }
+        None => format!("{} UTC", escape_html(raw)),
+    }
+}
+
 /// Send a fresh settings menu as a rich-message reply (invoked by /settings
 /// or the "настройки" text alias). Actions live in native in-message buttons
 /// (Bot API 10.3), details stay editable via `editMessageText`.
@@ -239,10 +320,7 @@ fn stats_html(stats: &[(String, i64)], total: i64, last_correction_at: Option<&s
     let mut html = String::from("<h2>📊 Статистика</h2>");
     html.push_str(&format!("<p>Подсказок всего: <b>{total}</b></p>"));
     if let Some(last) = last_correction_at {
-        html.push_str(&format!(
-            "<p>Последняя: <b>{} UTC</b></p>",
-            escape_html(last)
-        ));
+        html.push_str(&format!("<p>Последняя: <b>{}</b></p>", last_seen(last)));
     }
     if stats.is_empty() {
         html.push_str(
@@ -873,6 +951,46 @@ mod tests {
         assert!(!html.contains("data=\"s:close\""), "no close in submenu");
         let empty = stats_html(&[], 0, None);
         assert!(empty.contains("Пока пусто"));
+    }
+
+    #[test]
+    fn last_seen_uses_relative_tg_time() {
+        let html = stats_html(&[], 1, Some("2026-09-30 10:00:00"));
+        let ts = parse_sqlite_utc("2026-09-30 10:00:00").unwrap();
+        assert!(
+            html.contains(&format!("<tg-time unix=\"{ts}\" format=\"r\">")),
+            "native relative entity missing: {html}"
+        );
+        assert!(!html.contains(" UTC</b>"), "raw timestamp leaked: {html}");
+        // Unparseable input keeps the old raw display.
+        let broken = stats_html(&[], 1, Some("not-a-date"));
+        assert!(!broken.contains("<tg-time"), "{broken}");
+        assert!(broken.contains("not-a-date"), "{broken}");
+    }
+
+    #[test]
+    fn parse_sqlite_utc_handles_known_dates() {
+        assert_eq!(parse_sqlite_utc("1970-01-01 00:00:00"), Some(0));
+        assert_eq!(parse_sqlite_utc("2000-01-01 00:00:00"), Some(946_684_800));
+        assert_eq!(parse_sqlite_utc(""), None);
+        assert_eq!(parse_sqlite_utc("yesterday"), None);
+        assert_eq!(parse_sqlite_utc("2026-09-30"), None);
+        assert_eq!(parse_sqlite_utc("2026-13-01 00:00:00"), None);
+        assert_eq!(parse_sqlite_utc("2026-09-30 25:00:00"), None);
+        assert_eq!(parse_sqlite_utc("2026-09-30 10:00:00Z"), None);
+    }
+
+    #[test]
+    fn relative_ru_tiers() {
+        assert_eq!(relative_ru(100, 100), "только что");
+        assert_eq!(relative_ru(100, 200), "только что");
+        assert_eq!(relative_ru(100, 60), "40 сек. назад");
+        assert_eq!(relative_ru(3600, 0), "1 ч. назад");
+        assert_eq!(relative_ru(3700, 100), "1 ч. назад");
+        assert_eq!(relative_ru(3700, 100 + 60), "59 мин. назад");
+        assert_eq!(relative_ru(90_000, 0), "1 дн. назад");
+        assert_eq!(relative_ru(40 * 86_400, 0), "1 мес. назад");
+        assert_eq!(relative_ru(400 * 86_400, 0), "1 г. назад");
     }
 
     #[test]
