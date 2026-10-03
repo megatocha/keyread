@@ -1,39 +1,59 @@
 #!/bin/sh
-# cargo-bar — run cargo and print periodic progress snapshots.
+# cargo-bar — run cargo and show progress snapshots.
 # Neither BuildKit nor stable cargo has a compile progress bar, so this
 # wrapper approximates one. Call it with -v (see Dockerfile): verbose mode
 # additionally reports Fresh units, so warm cached builds sweep the bar
-# instead of sticking at 1/N. Snapshots go to stdout (visible in both
-# plain and tty build progress); rustc invocations are hidden, warnings,
-# errors and the final status pass through untouched.
+# instead of sticking at 1/N.
+#
+# How it works: awk counts completed units into a state file on every
+# Fresh/Compiling line; a sampler loop wakes every ~0.3s and prints a
+# snapshot only if the state changed since the previous one. Stall
+# longer than ~5s and it prints a spinner heartbeat instead, so a long
+# single-crate compile never looks frozen. Warnings, errors and the
+# final status pass through untouched.
 # Usage: cargo-bar.sh cargo build ... -v
 set -o pipefail 2>/dev/null || true
 total=$(grep -c '^name = ' Cargo.lock 2>/dev/null)
 case "$total" in '' | *[!0-9]*) total=0 ;; esac
 [ "$total" -lt 1 ] && total=1
+# Sub-second sleep where supported, plain seconds otherwise.
+if sleep 0.3 2>/dev/null; then TICK=0.3; HB_EVERY=17; else TICK=1; HB_EVERY=5; fi
 start=$(date +%s)
 cur=$(mktemp /tmp/cargo-bar.XXXXXX)
-# Heartbeat: while one crate compiles for minutes with no new output,
-# prove liveness with a spinner instead of a frozen screen.
+cur_name=$(mktemp /tmp/cargo-bar.XXXXXX)
+last=""
+stall=0
 (
     trap 'exit 0' TERM
     while :; do
-        sleep 5 || exit 0
-        now=$(date +%s)
-        unit=$(cat "$cur" 2>/dev/null)
-        [ -z "$unit" ] && unit="working"
-        case $(( (now - start) / 5 % 10 )) in
-            0) sp="⠋";; 1) sp="⠙";; 2) sp="⠹";; 3) sp="⠸";; 4) sp="⠼";;
-            5) sp="⠴";; 6) sp="⠦";; 7) sp="⠧";; 8) sp="⠇";; *) sp="⠏";;
-        esac
-        printf 'progress %s ~~ %s (%ss elapsed)\n' \
-            "$sp" "$unit" "$((now - start))"
+        sleep "$TICK" || exit 0
+        [ -s "$cur" ] || continue
+        line=$(cat "$cur")
+        if [ "$line" != "$last" ]; then
+            last=$line
+            stall=0
+            printf '%s (%ss)\n' "$line" "$(( $(date +%s) - start ))"
+        else
+            stall=$(( stall + 1 ))
+            if [ "$stall" -ge "$HB_EVERY" ]; then
+                stall=0
+                now=$(date +%s)
+                unit=$(cat "$cur_name" 2>/dev/null)
+                [ -z "$unit" ] && unit="working"
+                case $(( (now - start) / 5 % 10 )) in
+                    0) sp="⠋";; 1) sp="⠙";; 2) sp="⠹";; 3) sp="⠸";; 4) sp="⠼";;
+                    5) sp="⠴";; 6) sp="⠦";; 7) sp="⠧";; 8) sp="⠇";; *) sp="⠏";;
+                esac
+                printf 'progress %s ~~ %s (%ss elapsed)\n' \
+                    "$sp" "$unit" "$(( now - start ))"
+            fi
+        fi
     done
 ) &
 hb=$!
 "$@" 2>&1 | awk -v total="$total" -v full="█" -v empty="░" \
     -v p1="▏" -v p2="▎" -v p3="▍" -v p4="▌" -v p5="▋" -v p6="▊" -v p7="▉" \
-    -v curfile="$cur" -v start="$start" '
+    -v curfile="$cur" -v namefile="$cur_name" '
 function part(k) {
   if (k <= 0) return empty
   if (k == 1) return p1
@@ -57,27 +77,16 @@ function bar(pct,   s, i, eighths, f, r) {
   }
   return s
 }
-function elapsed(   now) {
-  "date +%s" | getline now
-  close("date +%s")
-  return (now - start < 0 ? 0 : now - start)
-}
-BEGIN { last = -5 }
 /^ *(Fresh|Compiling) / {
   n++
   if (n > total) n = total
   pct = int(n * 100 / total)
   name = $0
   sub(/^ *(Fresh|Compiling) /, "", name)
-  print name > curfile
+  printf "progress [%s] %3d%% (%d/%d) %s", bar(pct), pct, n, total, name > curfile
   close(curfile)
-  # Fresh sweeps print on 5% crossings; every newly compiling crate
-  # always prints (they are rare and say what is burning time now).
-  if (int(pct / 5) != int(last / 5) || $0 ~ /Compiling /) {
-    last = pct
-    printf "progress [%s] %3d%% (%d/%d) %s (%ss)\n", \
-        bar(pct), pct, n, total, name, elapsed()
-  }
+  print name > namefile
+  close(namefile)
   next
 }
 /^ *Running / { next }
@@ -88,5 +97,5 @@ END { if (failed) exit 1 }
 rc=$?
 kill "$hb" 2>/dev/null
 wait "$hb" 2>/dev/null
-rm -f "$cur"
+rm -f "$cur" "$cur_name"
 exit "$rc"
