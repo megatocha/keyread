@@ -6,7 +6,7 @@
 # instead of sticking at 1/N.
 #
 # How it works: awk counts completed units into a state file on every
-# Fresh/Compiling line; a sampler loop wakes every ~0.3s and prints a
+# Fresh/Compiling line; a sampler loop wakes every ~0.1s and prints a
 # snapshot only if the state changed since the previous one. Stall
 # longer than ~5s and it prints a spinner heartbeat instead, so a long
 # single-crate compile never looks frozen. Warnings, errors and the
@@ -17,7 +17,16 @@ total=$(grep -c '^name = ' Cargo.lock 2>/dev/null)
 case "$total" in '' | *[!0-9]*) total=0 ;; esac
 [ "$total" -lt 1 ] && total=1
 # Sub-second sleep where supported, plain seconds otherwise.
-if sleep 0.3 2>/dev/null; then TICK=0.3; HB_EVERY=17; else TICK=1; HB_EVERY=5; fi
+if sleep 0.1 2>/dev/null; then TICK=0.1; HB_EVERY=50; else TICK=1; HB_EVERY=5; fi
+# The opening zero snapshot always goes out first, even if cargo itself
+# stays silent (fully cached build).
+empty_bar=""
+i=0
+while [ "$i" -lt 30 ]; do
+    empty_bar="${empty_bar}░"
+    i=$(( i + 1 ))
+done
+printf 'progress [%s]   0%% (0/%d) (0s)\n' "$empty_bar" "$total"
 start=$(date +%s)
 cur=$(mktemp /tmp/cargo-bar.XXXXXX)
 cur_name=$(mktemp /tmp/cargo-bar.XXXXXX)
