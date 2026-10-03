@@ -99,8 +99,9 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
 /// `/l` manual translation: text after the command, or — when the command is
 /// a reply — the replied-to message.
 async fn handle_l(state: &AppState, msg: &Message, args: &str) -> Result<String, String> {
+    let author = msg.from.as_deref().map(|u| (u.id, full_name(u)));
     if !args.is_empty() {
-        return Ok(handle_forced(state, msg.chat.id, args).await);
+        return Ok(handle_forced(state, msg.chat.id, args, author).await);
     }
     let Some(replied) = msg.reply_to_message.as_deref() else {
         return Ok("Укажите текст после /l или ответьте командой /l на сообщение.".into());
@@ -108,7 +109,7 @@ async fn handle_l(state: &AppState, msg: &Message, args: &str) -> Result<String,
     let Some(text) = replied.text.clone().or_else(|| replied.caption.clone()) else {
         return Ok("↩️ Отвечайте на текстовое сообщение или фото с подписью.".into());
     };
-    Ok(handle_forced(state, msg.chat.id, &text).await)
+    Ok(handle_forced(state, msg.chat.id, &text, author).await)
 }
 
 /// Whether the command invoker may change chat settings.
@@ -123,7 +124,12 @@ async fn can_change_settings(state: &AppState, msg: &Message) -> bool {
 /// ranking without the confidence gates, so words the automatic detection
 /// was unsure about still get translated. Works even in chats where the
 /// automatic corrections are switched off.
-async fn handle_forced(state: &AppState, chat_id: i64, args: &str) -> String {
+async fn handle_forced(
+    state: &AppState,
+    chat_id: i64,
+    args: &str,
+    author: Option<(u64, String)>,
+) -> String {
     if args.is_empty() {
         return "Укажите текст: /l nt,y".into();
     }
@@ -136,9 +142,8 @@ async fn handle_forced(state: &AppState, chat_id: i64, args: &str) -> String {
     };
     match state.engine.analyze_forced(args, langs.as_deref()) {
         Some(correction) => {
-            state
-                .metrics
-                .note_correction_pair(&format!("{}->{}", correction.active, correction.lang));
+            let pair = format!("{}->{}", correction.active, correction.lang);
+            record(state, chat_id, &pair, author).await;
             render_reply(&state.cfg.reply_template, &correction.text)
         }
         None => "🤔 Не смог подобрать раскладку: текст уже выглядит осмысленным.".into(),
@@ -147,6 +152,11 @@ async fn handle_forced(state: &AppState, chat_id: i64, args: &str) -> String {
 
 pub async fn message(state: &AppState, msg: &Message) {
     state.metrics.messages_seen.fetch_add(1, Ordering::Relaxed);
+    // Service message about newcomers: greet each of them ephemerally.
+    // Runs before every early return below — join notices carry no text.
+    if let Some(joiners) = msg.new_chat_members.as_deref() {
+        welcome_joiners(state, msg.chat.id, is_group(&msg.chat), joiners).await;
+    }
     let Some(from) = msg.from.as_deref() else {
         return;
     };
@@ -227,20 +237,20 @@ pub async fn message(state: &AppState, msg: &Message) {
             replace_text(state, msg, from, &reply).await
         };
         if replaced {
-            record(state, msg.chat.id, &pair).await;
+            record(state, msg.chat.id, &pair, Some((from.id, full_name(from)))).await;
             return;
         }
     }
 
     send_correction(state, msg.chat.id, &reply).await;
-    record(state, msg.chat.id, &pair).await;
+    record(state, msg.chat.id, &pair, Some((from.id, full_name(from)))).await;
 }
 
 fn is_group(chat: &Chat) -> bool {
     matches!(chat.type_field, ChatType::Group | ChatType::Supergroup)
 }
 
-async fn record(state: &AppState, chat_id: i64, pair: &str) {
+async fn record(state: &AppState, chat_id: i64, pair: &str, author: Option<(u64, String)>) {
     state
         .metrics
         .corrections_sent
@@ -248,6 +258,11 @@ async fn record(state: &AppState, chat_id: i64, pair: &str) {
     state.metrics.note_correction_pair(pair);
     if let Err(e) = state.storage.bump_corrections(chat_id, pair).await {
         warn!(error = %e, "bump_corrections failed");
+    }
+    if let Some((user_id, name)) = author {
+        if let Err(e) = state.storage.bump_user(chat_id, user_id, &name).await {
+            warn!(error = %e, "bump_user failed");
+        }
     }
 }
 
@@ -573,24 +588,86 @@ async fn send_ephemeral(
         .text("Не уведомлять снова")
         .callback_data(format!("mute:{chat_id}:{user_id}"))
         .build();
-    let params = SendMessageParams::builder()
-        .chat_id(chat_id)
-        .text(text.to_string())
-        .reply_markup(ReplyMarkup::InlineKeyboardMarkup(InlineKeyboardMarkup {
+    post_ephemeral(
+        state,
+        chat_id,
+        user_id,
+        text,
+        Some(ReplyMarkup::InlineKeyboardMarkup(InlineKeyboardMarkup {
             inline_keyboard: vec![vec![button]],
             force_reply: None,
-        }))
+        })),
+    )
+    .await
+}
+
+/// Post an ephemeral group message (visible only to `user_id`), with an
+/// optional keyboard. The mute button and friends go through here; the
+/// newcomer greeting passes no keyboard at all.
+async fn post_ephemeral(
+    state: &AppState,
+    chat_id: i64,
+    user_id: u64,
+    text: &str,
+    reply_markup: Option<ReplyMarkup>,
+) -> Result<Option<i32>, frankenstein::Error> {
+    let mut params = SendMessageParams::builder()
+        .chat_id(chat_id)
+        .text(text.to_string())
         .ephemeral_message_parameters(EphemeralMessageParameters {
             receiver_user_id: user_id,
             callback_query_id: None,
             replace_callback_query_message: None,
         })
         .build();
+    if let Some(reply_markup) = reply_markup {
+        params.reply_markup = Some(reply_markup);
+    }
     match state.api.send_message(&params).await {
         Ok(resp) => Ok(resp.result.ephemeral_message_id),
         Err(e) => {
             warn!(error = %e, "failed to send ephemeral message");
             Err(e)
+        }
+    }
+}
+
+/// One-time hello for newcomers, visible only to each of them (Bot API
+/// 10.3 ephemeral messages): what the bot does here, without a sound to
+/// the rest of the chat.
+fn welcome_text(replace: bool) -> String {
+    let mut text = String::from(
+        "👋 Привет! Я замечаю сообщения в неверной раскладке и тихо присылаю перевод. \
+         Ручной перевод: /l текст или ответь /l на сообщение.",
+    );
+    if replace {
+        text.push_str(
+            " В этом чате включена замена: сообщение с неверной раскладкой удаляется, \
+             а я публикую перевод.",
+        );
+    }
+    text
+}
+
+async fn welcome_joiners(state: &AppState, chat_id: i64, is_group: bool, joiners: &[User]) {
+    let humans: Vec<&User> = joiners.iter().filter(|u| !u.is_bot).collect();
+    if humans.is_empty() {
+        return;
+    }
+    let settings = match state.storage.chat_settings(chat_id).await {
+        Ok(s) => s,
+        Err(e) => {
+            warn!(error = %e, "chat_settings failed; skipping welcome");
+            return;
+        }
+    };
+    if !settings.enabled {
+        return;
+    }
+    let text = welcome_text(settings.replace_messages && is_group);
+    for user in humans {
+        if let Err(e) = post_ephemeral(state, chat_id, user.id, &text, None).await {
+            warn!(error = %e, chat = chat_id, user = user.id, "failed to send welcome");
         }
     }
 }
@@ -734,6 +811,15 @@ mod tests {
     fn escape_html_escapes_specials() {
         assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
         assert_eq!(escape_html("привет"), "привет");
+    }
+
+    #[test]
+    fn welcome_text_mentions_replacement_only_where_on() {
+        let plain = welcome_text(false);
+        assert!(plain.contains("/l"), "{plain}");
+        assert!(!plain.contains("удаляется"), "{plain}");
+        let replace = welcome_text(true);
+        assert!(replace.contains("удаляется"), "{replace}");
     }
 
     fn entity(kind: MessageEntityType, offset: u16, length: u16) -> MessageEntity {

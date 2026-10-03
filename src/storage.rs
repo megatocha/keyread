@@ -90,6 +90,34 @@ impl Storage {
         })
     }
 
+    /// Per-user correction leaderboard of a chat, most frequent first.
+    pub async fn user_top(&self, chat_id: i64, limit: i64) -> anyhow::Result<Vec<(String, i64)>> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT name, count FROM chat_user_stats WHERE chat_id = ?
+             ORDER BY count DESC, name LIMIT ?",
+        )
+        .bind(chat_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Count one correction for its author (display name refreshes too).
+    pub async fn bump_user(&self, chat_id: i64, user_id: u64, name: &str) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO chat_user_stats (chat_id, user_id, name, count) VALUES (?, ?, ?, 1)
+             ON CONFLICT(chat_id, user_id) DO UPDATE SET
+             count = count + 1, name = excluded.name",
+        )
+        .bind(chat_id)
+        .bind(user_id as i64)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Per-layout-pair correction counters of a chat, most frequent first.
     pub async fn pair_stats(&self, chat_id: i64) -> anyhow::Result<Vec<(String, i64)>> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
@@ -272,6 +300,29 @@ mod tests {
         assert!(st.chat_settings(fresh).await.unwrap().replace_messages);
 
         assert!(st.ping().await);
+    }
+
+    #[tokio::test]
+    async fn user_leaderboard_counts_and_orders() {
+        let st = tmp_storage().await;
+        let id = 42;
+        assert_eq!(st.user_top(id, 5).await.unwrap(), vec![]);
+
+        st.bump_user(id, 7, "Анна").await.unwrap();
+        st.bump_user(id, 7, "Анна").await.unwrap();
+        st.bump_user(id, 9, "Борис").await.unwrap();
+        assert_eq!(
+            st.user_top(id, 5).await.unwrap(),
+            vec![("Анна".to_string(), 2), ("Борис".to_string(), 1)]
+        );
+        // Display name refreshes on every bump; the limit applies.
+        st.bump_user(id, 7, "Анна Новая").await.unwrap();
+        assert_eq!(
+            st.user_top(id, 1).await.unwrap(),
+            vec![("Анна Новая".to_string(), 3)]
+        );
+        // Per chat: another chat stays empty.
+        assert_eq!(st.user_top(id + 1, 5).await.unwrap(), vec![]);
     }
 
     #[tokio::test]

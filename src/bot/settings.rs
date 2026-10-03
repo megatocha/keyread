@@ -301,9 +301,14 @@ fn replacement_html(replace: bool) -> String {
     html
 }
 
-/// The per-chat correction statistics view as rich HTML: totals plus a
-/// compact per-layout-pair table with inline bars.
-fn stats_html(stats: &[(String, i64)], total: i64, last_correction_at: Option<&str>) -> String {
+/// The per-chat correction statistics view as rich HTML: totals, a compact
+/// per-layout-pair table and a top-authors leaderboard, each with bars.
+fn stats_html(
+    stats: &[(String, i64)],
+    total: i64,
+    last_correction_at: Option<&str>,
+    top: &[(String, i64)],
+) -> String {
     let mut html = String::from("<h3>📊 Статистика</h3>");
     html.push_str(&format!("<p>Подсказок всего: <b>{total}</b></p>"));
     if let Some(last) = last_correction_at {
@@ -321,6 +326,18 @@ fn stats_html(stats: &[(String, i64)], total: i64, last_correction_at: Option<&s
             html.push_str(&format!(
                 "<tr><td><b>{}</b></td><td>{count}</td><td>{}</td></tr>",
                 escape_html(pair),
+                escape_html(&bar(*count, max)),
+            ));
+        }
+        html.push_str("</table>");
+    }
+    if !top.is_empty() {
+        let max = top.iter().map(|(_, c)| *c).max().unwrap_or(0);
+        html.push_str("<table compact><caption>Чаще всех путают</caption>");
+        for (name, count) in top {
+            html.push_str(&format!(
+                "<tr><td><b>{}</b></td><td>{count}</td><td>{}</td></tr>",
+                escape_html(name),
                 escape_html(&bar(*count, max)),
             ));
         }
@@ -544,10 +561,12 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
         }
         MenuAction::Stats => {
             let stats = state.storage.pair_stats(chat_id).await.unwrap_or_default();
+            let top = state.storage.user_top(chat_id, 5).await.unwrap_or_default();
             let html = stats_html(
                 &stats,
                 settings.corrections,
                 settings.last_correction_at.as_deref(),
+                &top,
             );
             refresh(state, chat_id, menu_message_id, html).await;
             ack(state, q).await;
@@ -965,18 +984,28 @@ mod tests {
     #[test]
     fn stats_html_renders_compact_table_and_back_button() {
         let stats = vec![("en->ru".to_string(), 3), ("ru->en".to_string(), 1)];
-        let html = stats_html(&stats, 4, Some("2026-09-30 10:00:00"));
+        let top = vec![("Анна".to_string(), 5), ("Борис<script>".to_string(), 2)];
+        let html = stats_html(&stats, 4, Some("2026-09-30 10:00:00"), &top);
         assert!(html.contains("<table compact>"));
         assert!(html.contains("en-&gt;ru"), "pair not escaped: {html}");
+        assert!(html.contains("Анна"), "leaderboard missing: {html}");
+        assert!(
+            html.contains("Борис&lt;script&gt;"),
+            "name not escaped: {html}"
+        );
         assert!(html.contains("data=\"s:menu\""));
         assert!(!html.contains("data=\"s:close\""), "no close in submenu");
-        let empty = stats_html(&[], 0, None);
+        let empty = stats_html(&[], 0, None, &[]);
         assert!(empty.contains("Пока пусто"));
+        assert!(
+            !empty.contains("Чаще всех"),
+            "no empty leaderboard: {empty}"
+        );
     }
 
     #[test]
     fn last_seen_uses_relative_tg_time() {
-        let html = stats_html(&[], 1, Some("2026-09-30 10:00:00"));
+        let html = stats_html(&[], 1, Some("2026-09-30 10:00:00"), &[]);
         let ts = parse_sqlite_utc("2026-09-30 10:00:00").unwrap();
         assert!(
             html.contains(&format!("<tg-time unix=\"{ts}\" format=\"r\">")),
@@ -984,7 +1013,7 @@ mod tests {
         );
         assert!(!html.contains(" UTC</b>"), "raw timestamp leaked: {html}");
         // Unparseable input keeps the old raw display.
-        let broken = stats_html(&[], 1, Some("not-a-date"));
+        let broken = stats_html(&[], 1, Some("not-a-date"), &[]);
         assert!(!broken.contains("<tg-time"), "{broken}");
         assert!(broken.contains("not-a-date"), "{broken}");
     }
