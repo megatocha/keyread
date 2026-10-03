@@ -214,7 +214,7 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>) {
 fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> String {
     let effective = effective_langs(settings, enabled);
     let label = langs_label(&effective, enabled);
-    let mut html = String::from("<h1>⚙️ Настройки</h1>");
+    let mut html = String::from("<h3>⚙️ Настройки</h3>");
     html.push_str("<p>Что бот делает с сообщениями в неверной раскладке.</p>");
     // First row: correction + languages; second row: replacement + stats.
     // All rows are left-aligned, Close is gone.
@@ -245,11 +245,11 @@ fn root_html(settings: &ChatSettings, enabled: &[Lang], is_group: bool) -> Strin
 /// In private chats a hint points at the group-only replacement, which is
 /// otherwise invisible there.
 fn correction_html(on: bool, is_group: bool) -> String {
-    let mut html = String::from("<h2>🔎 Исправление раскладки</h2>");
+    let mut html = String::from("<h3>🔎 Исправление раскладки</h3>");
     html.push_str(
         "<p>Если сообщение набрано в неверной раскладке — например, \
          «z pfvtnbk» вместо «я заметил», — бот присылает перевод \
-         тихим сообщением без звука.</p>",
+         отдельным сообщением.</p>",
     );
     html.push_str(
         "<p>Ручной перевод командой /l работает всегда, \
@@ -286,7 +286,7 @@ fn correction_html(on: bool, is_group: bool) -> String {
 
 /// "Замена" submenu (groups only): what replacement does and needs.
 fn replacement_html(replace: bool) -> String {
-    let mut html = String::from("<h2>✂️ Замена сообщений</h2>");
+    let mut html = String::from("<h3>✂️ Замена сообщений</h3>");
     html.push_str(
         "<p>Вместо отдельного ответа бот удаляет сообщение с неверной \
          раскладкой и публикует перевод от имени автора — в чате остаётся \
@@ -317,7 +317,7 @@ fn replacement_html(replace: bool) -> String {
 /// The per-chat correction statistics view as rich HTML: totals plus a
 /// compact per-layout-pair table with inline bars.
 fn stats_html(stats: &[(String, i64)], total: i64, last_correction_at: Option<&str>) -> String {
-    let mut html = String::from("<h2>📊 Статистика</h2>");
+    let mut html = String::from("<h3>📊 Статистика</h3>");
     html.push_str(&format!("<p>Подсказок всего: <b>{total}</b></p>"));
     if let Some(last) = last_correction_at {
         html.push_str(&format!("<p>Последняя: <b>{}</b></p>", last_seen(last)));
@@ -356,9 +356,9 @@ fn bar(count: i64, max: i64) -> String {
 }
 
 fn langs_html(settings: &ChatSettings, enabled: &[Lang]) -> String {
-    let mut html = String::from("<h2>🎯 Языки перевода</h2>");
+    let mut html = String::from("<h3>🎯 Языки перевода</h3>");
     html.push_str(
-        "<p>В какие языки бот переводит. Чем уже список, тем меньше ложных \
+        "<p>В какие языки бот переводит. Чем меньше список, тем меньше ложных \
          срабатываний. Если не выбран ни один язык, исправления не срабатывают.</p>",
     );
     let mut row = String::new();
@@ -596,21 +596,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
         MenuAction::FlipAll => {
             // Invert the checkboxes: "all selected" (no restriction) flips to
             // "none selected", a partial set flips to its complement.
-            let new_langs = match &settings.langs {
-                None => Some(Vec::new()),
-                Some(list) => {
-                    let complement: Vec<Lang> = enabled_langs
-                        .iter()
-                        .copied()
-                        .filter(|l| !list.contains(l))
-                        .collect();
-                    if complement.is_empty() {
-                        None
-                    } else {
-                        Some(complement)
-                    }
-                }
-            };
+            let new_langs = invert_langs(settings.langs.as_deref(), &enabled_langs);
             if let Err(e) = state.storage.set_langs(chat_id, new_langs.as_deref()).await {
                 error_answer(state, q, e).await;
                 return;
@@ -624,20 +610,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
             refresh(state, chat_id, menu_message_id, html).await;
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
-                .text(match &settings.langs {
-                    None => "🌍 Выбраны все языки".to_string(),
-                    Some(langs) if langs.is_empty() => {
-                        "🌙 Все языки сняты — исправления по языкам выключены".to_string()
-                    }
-                    Some(langs) => {
-                        let codes = langs
-                            .iter()
-                            .map(|l| l.code())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        format!("⇄ Инвертировано: {codes}")
-                    }
-                })
+                .text(flip_toast(settings.langs.as_deref()))
                 .build();
             if let Err(e) = state.api.answer_callback_query(&params).await {
                 warn!(error = %e, "answer_callback_query failed");
@@ -734,6 +707,46 @@ async fn toggle_lang(
     Ok((settings, toast))
 }
 
+/// Invert the language selection for "Переключить всё": all ↔ none, a
+/// partial set → its complement. A full set always collapses to "all"
+/// (`None`), so inverting "nothing" reports all languages instead of
+/// listing every code as if it were a partial pick.
+fn invert_langs(current: Option<&[Lang]>, enabled: &[Lang]) -> Option<Vec<Lang>> {
+    match current {
+        None => Some(Vec::new()),
+        Some([]) => None,
+        Some(list) => {
+            let complement: Vec<Lang> = enabled
+                .iter()
+                .copied()
+                .filter(|l| !list.contains(l))
+                .collect();
+            if complement.is_empty() || complement.len() == enabled.len() {
+                None
+            } else {
+                Some(complement)
+            }
+        }
+    }
+}
+
+/// Toast for the inverted selection: each message maps to a distinct
+/// effective state (all / none / true partial).
+fn flip_toast(new_langs: Option<&[Lang]>) -> String {
+    match new_langs {
+        None => "🌍 Выбраны все языки".to_string(),
+        Some([]) => "🌙 Все языки сняты — исправления по языкам выключены".to_string(),
+        Some(langs) => {
+            let codes = langs
+                .iter()
+                .map(|l| l.code())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("⇄ Инвертировано: {codes}")
+        }
+    }
+}
+
 /// Silent callback answer: dismisses the client's loading spinner on
 /// navigation actions that have no toast to show.
 async fn ack(state: &AppState, q: &frankenstein::types::CallbackQuery) {
@@ -814,7 +827,7 @@ mod tests {
     #[test]
     fn root_html_is_minimal_and_opens_submenus() {
         let html = root_html(&ChatSettings::default(), &sample_langs(), true);
-        assert!(html.contains("<h1>"), "heading missing: {html}");
+        assert!(html.contains("<h3>"), "heading missing: {html}");
         assert!(!html.contains("<table"), "no state table on root: {html}");
         assert!(
             !html.contains("<details>"),
@@ -1012,6 +1025,33 @@ mod tests {
         assert_eq!(relative_ru(90_000, 0), "1 дн. назад");
         assert_eq!(relative_ru(40 * 86_400, 0), "1 мес. назад");
         assert_eq!(relative_ru(400 * 86_400, 0), "1 г. назад");
+    }
+
+    #[test]
+    fn flip_cycles_all_none_partial() {
+        let enabled = sample_langs();
+        // all → none → all, with matching toasts.
+        assert_eq!(invert_langs(None, &enabled), Some(vec![]));
+        assert_eq!(
+            flip_toast(Some(&[])),
+            "🌙 Все языки сняты — исправления по языкам выключены"
+        );
+        assert_eq!(invert_langs(Some(&[]), &enabled), None);
+        assert_eq!(flip_toast(None), "🌍 Выбраны все языки");
+    }
+
+    #[test]
+    fn flip_never_reports_a_full_set_as_inverted() {
+        let enabled = sample_langs();
+        // partial → true complement…
+        assert_eq!(
+            invert_langs(Some(&[Lang::Ru]), &enabled),
+            Some(vec![Lang::En])
+        );
+        assert_eq!(flip_toast(Some(&[Lang::En])), "⇄ Инвертировано: en");
+        // …and a full explicit set collapses to "all", not to a listing.
+        assert_eq!(invert_langs(Some(&[Lang::En, Lang::Ru]), &enabled), None);
+        assert_eq!(flip_toast(None), "🌍 Выбраны все языки");
     }
 
     #[test]
