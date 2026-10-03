@@ -14,7 +14,7 @@ case "$total" in '' | *[!0-9]*) total=0 ;; esac
 start=$(date +%s)
 cur=$(mktemp /tmp/cargo-bar.XXXXXX)
 # Heartbeat: while one crate compiles for minutes with no new output,
-# prove liveness every few seconds instead of a frozen screen.
+# prove liveness with a spinner instead of a frozen screen.
 (
     trap 'exit 0' TERM
     while :; do
@@ -22,8 +22,12 @@ cur=$(mktemp /tmp/cargo-bar.XXXXXX)
         now=$(date +%s)
         unit=$(cat "$cur" 2>/dev/null)
         [ -z "$unit" ] && unit="working"
-        printf 'progress [..............................] ~~ %s (%ss elapsed)\n' \
-            "$unit" "$((now - start))"
+        case $(( (now - start) / 5 % 10 )) in
+            0) sp="⠋";; 1) sp="⠙";; 2) sp="⠹";; 3) sp="⠸";; 4) sp="⠼";;
+            5) sp="⠴";; 6) sp="⠦";; 7) sp="⠧";; 8) sp="⠇";; *) sp="⠏";;
+        esac
+        printf 'progress %s ~~ %s (%ss elapsed)\n' \
+            "$sp" "$unit" "$((now - start))"
     done
 ) &
 hb=$!
