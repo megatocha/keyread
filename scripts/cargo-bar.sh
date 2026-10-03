@@ -22,16 +22,35 @@ cur=$(mktemp /tmp/cargo-bar.XXXXXX)
         now=$(date +%s)
         unit=$(cat "$cur" 2>/dev/null)
         [ -z "$unit" ] && unit="working"
-        printf 'progress [....................] ~~ %s (%ss elapsed)\n' \
+        printf 'progress [..............................] ~~ %s (%ss elapsed)\n' \
             "$unit" "$((now - start))"
     done
 ) &
 hb=$!
 "$@" 2>&1 | awk -v total="$total" -v full="█" -v empty="░" \
+    -v p1="▏" -v p2="▎" -v p3="▍" -v p4="▌" -v p5="▋" -v p6="▊" -v p7="▉" \
     -v curfile="$cur" -v start="$start" '
-function bar(pct,   s, i) {
+function part(k) {
+  if (k <= 0) return empty
+  if (k == 1) return p1
+  if (k == 2) return p2
+  if (k == 3) return p3
+  if (k == 4) return p4
+  if (k == 5) return p5
+  if (k == 6) return p6
+  if (k == 7) return p7
+  return full
+}
+function bar(pct,   s, i, eighths, f, r) {
+  eighths = pct * 30 * 8 / 100
+  f = int(eighths / 8)
+  r = int(eighths % 8)
   s = ""
-  for (i = 0; i < 20; i++) s = (s ((i * 5 < pct) ? full : empty))
+  for (i = 0; i < 30; i++) {
+    if (i < f) s = (s full)
+    else if (i == f) s = (s part(r))
+    else s = (s empty)
+  }
   return s
 }
 function elapsed(   now) {
@@ -41,7 +60,6 @@ function elapsed(   now) {
 }
 BEGIN { last = -5 }
 /^ *(Fresh|Compiling) / {
-  is_new = ($0 ~ /Compiling /)
   n++
   if (n > total) n = total
   pct = int(n * 100 / total)
