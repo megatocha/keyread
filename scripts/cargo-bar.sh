@@ -63,12 +63,14 @@ BEGIN { last = -5 }
   n++
   if (n > total) n = total
   pct = int(n * 100 / total)
-  if (int(pct / 5) != int(last / 5)) {
+  name = $0
+  sub(/^ *(Fresh|Compiling) /, "", name)
+  print name > curfile
+  close(curfile)
+  # Fresh sweeps print on 5% crossings; every newly compiling crate
+  # always prints (they are rare and say what is burning time now).
+  if (int(pct / 5) != int(last / 5) || $0 ~ /Compiling /) {
     last = pct
-    name = $0
-    sub(/^ *(Fresh|Compiling) /, "", name)
-    print name > curfile
-    close(curfile)
     printf "progress [%s] %3d%% (%d/%d) %s (%ss)\n", \
         bar(pct), pct, n, total, name, elapsed()
   }
