@@ -8,7 +8,8 @@ use frankenstein::methods::{
 };
 use frankenstein::types::{
     Chat, ChatType, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup,
-    LinkPreviewOptions, Message, ReplyMarkup, ReplyParameters, User,
+    LinkPreviewOptions, Message, MessageEntity, MessageEntityType, ReplyMarkup, ReplyParameters,
+    User,
 };
 use frankenstein::{AsyncTelegramApi, ParseMode};
 use tracing::{info, warn};
@@ -177,6 +178,18 @@ pub async fn message(state: &AppState, msg: &Message) {
         return;
     }
 
+    // Code blocks and links are never layout slips in themselves: a message
+    // made only of them carries nothing to correct, so skip it instead of
+    // risking a false fire on code identifiers or URLs.
+    let entities = if msg.text.is_none() {
+        msg.caption_entities.as_deref()
+    } else {
+        msg.entities.as_deref()
+    };
+    if mask_noisy_spans(&text, entities).trim().is_empty() {
+        return;
+    }
+
     state
         .metrics
         .messages_analyzed
@@ -197,11 +210,14 @@ pub async fn message(state: &AppState, msg: &Message) {
     // translation instead. Requires the bot to have delete rights, so it
     // only applies to group/supergroup chats (not private chats or
     // channels); everything else falls back to a plain silent correction.
+    // Messages with code or links are never replaced (only replied to):
+    // deletion would destroy content the translation cannot carry over.
     let replace = settings.replace_messages
         && matches!(
             msg.chat.type_field,
             frankenstein::types::ChatType::Group | frankenstein::types::ChatType::Supergroup
-        );
+        )
+        && !has_noisy_spans(entities);
     if replace {
         // Media messages carry their content outside `text`: copy the file
         // with a translated caption instead of posting text only.
@@ -316,6 +332,64 @@ fn has_media(msg: &Message) -> bool {
         || msg.animation.is_some()
         || msg.audio.is_some()
         || msg.voice.is_some()
+}
+
+/// Whether the message carries code or links: such content must never be
+/// deleted by replacement, since the translation cannot carry it over.
+fn has_noisy_spans(entities: Option<&[MessageEntity]>) -> bool {
+    entities.is_some_and(|es| {
+        es.iter().any(|e| {
+            matches!(
+                e.type_field,
+                MessageEntityType::Pre
+                    | MessageEntityType::Code
+                    | MessageEntityType::Url
+                    | MessageEntityType::TextLink
+            )
+        })
+    })
+}
+
+/// Replace code/link spans with spaces. Telegram entity offsets are in
+/// UTF-16 code units, so chars outside the Basic Multilingual Plane (emoji)
+/// count double — naive char counting would shift every span after them.
+fn mask_noisy_spans(text: &str, entities: Option<&[MessageEntity]>) -> String {
+    // UTF-16 offset of each char boundary.
+    let mut bounds: Vec<u32> = Vec::with_capacity(text.len() + 1);
+    let mut acc: u32 = 0;
+    bounds.push(0);
+    for ch in text.chars() {
+        acc += ch.len_utf16() as u32;
+        bounds.push(acc);
+    }
+    let mut skip = vec![false; text.chars().count()];
+    for e in entities.unwrap_or_default() {
+        if !matches!(
+            e.type_field,
+            MessageEntityType::Pre
+                | MessageEntityType::Code
+                | MessageEntityType::Url
+                | MessageEntityType::TextLink
+        ) {
+            continue;
+        }
+        let (start, end) = (
+            u32::from(e.offset),
+            u32::from(e.offset) + u32::from(e.length),
+        );
+        if end > acc {
+            continue; // malformed entity, ignore it
+        }
+        for (i, w) in bounds.windows(2).enumerate() {
+            if w[0] < end && w[1] > start {
+                skip[i] = true;
+            }
+        }
+    }
+    text.chars()
+        .enumerate()
+        .map(|(i, ch)| if skip[i] { ' ' } else { ch })
+        .collect()
 }
 
 /// Caption-safe replacement line: the same "Name: translation" shape as the
@@ -660,6 +734,72 @@ mod tests {
     fn escape_html_escapes_specials() {
         assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
         assert_eq!(escape_html("привет"), "привет");
+    }
+
+    fn entity(kind: MessageEntityType, offset: u16, length: u16) -> MessageEntity {
+        MessageEntity {
+            type_field: kind,
+            offset,
+            length,
+            url: None,
+            user: None,
+            language: None,
+            custom_emoji_id: None,
+            unix_time: None,
+            date_time_format: None,
+        }
+    }
+
+    #[test]
+    fn mask_noisy_spans_hides_code_and_links() {
+        let text = "глянь https://x.y/p и `print(1)`";
+        let entities = vec![
+            entity(MessageEntityType::Url, 6, 13),
+            entity(MessageEntityType::Code, 22, 10),
+        ];
+        let masked = mask_noisy_spans(text, Some(&entities));
+        assert!(!masked.contains("https"), "{masked}");
+        assert!(!masked.contains("print"), "{masked}");
+        assert!(masked.contains("глянь"), "{masked}");
+    }
+
+    #[test]
+    fn mask_noisy_spans_counts_utf16_units() {
+        // The emoji is two UTF-16 units, so the URL starts at offset 3 —
+        // naive char counting would eat into it or leave a tail.
+        let text = "😀 https://x.y";
+        let entities = vec![entity(MessageEntityType::Url, 3, 11)];
+        let masked = mask_noisy_spans(text, Some(&entities));
+        assert!(masked.starts_with("😀 "), "{masked}");
+        assert!(!masked.contains("https"), "{masked}");
+    }
+
+    #[test]
+    fn mask_noisy_spans_ignores_malformed_and_plain_text() {
+        let entities = vec![entity(MessageEntityType::Url, 100, 5)];
+        assert_eq!(mask_noisy_spans("z pfvtnbk", Some(&entities)), "z pfvtnbk");
+        assert_eq!(mask_noisy_spans("z pfvtnbk", None), "z pfvtnbk");
+        // Bold and mentions are translatable context, not noise.
+        let entities = vec![entity(MessageEntityType::Bold, 0, 1)];
+        assert_eq!(mask_noisy_spans("z pfvtnbk", Some(&entities)), "z pfvtnbk");
+    }
+
+    #[test]
+    fn has_noisy_spans_flags_only_code_and_links() {
+        assert!(!has_noisy_spans(None));
+        assert!(!has_noisy_spans(Some(&[entity(
+            MessageEntityType::Bold,
+            0,
+            1
+        )])));
+        for kind in [
+            MessageEntityType::Pre,
+            MessageEntityType::Code,
+            MessageEntityType::Url,
+            MessageEntityType::TextLink,
+        ] {
+            assert!(has_noisy_spans(Some(&[entity(kind, 0, 1)])));
+        }
     }
 
     #[test]
