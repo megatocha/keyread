@@ -268,7 +268,7 @@ fn correction_html(on: bool, is_group: bool) -> String {
         );
     }
     let (label, style) = if on {
-        ("Выключить", None)
+        ("Выключить", Some("danger"))
     } else {
         ("Включить", Some("success"))
     };
@@ -299,7 +299,7 @@ fn replacement_html(replace: bool) -> String {
          замене — его можно отключить.</p>",
     );
     let (label, style) = if replace {
-        ("Выключить", None)
+        ("Выключить", Some("danger"))
     } else {
         ("Включить", Some("success"))
     };
@@ -500,6 +500,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 correction_html(settings.enabled, is_group_chat(&message.chat)),
             )
             .await;
+            ack(state, q).await;
         }
         MenuAction::OpenReplacement => {
             // The button is hidden in private chats, but a stale menu may
@@ -510,6 +511,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 root_html(&settings, &enabled_langs, false)
             };
             refresh(state, chat_id, menu_message_id, html).await;
+            ack(state, q).await;
         }
         MenuAction::ToggleEnabled => {
             let enabled = !settings.enabled;
@@ -561,6 +563,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 settings.last_correction_at.as_deref(),
             );
             refresh(state, chat_id, menu_message_id, html).await;
+            ack(state, q).await;
         }
         MenuAction::OpenLangs | MenuAction::Root => {
             let html = if action == MenuAction::Root {
@@ -569,6 +572,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 langs_html(&settings, &enabled_langs)
             };
             refresh(state, chat_id, menu_message_id, html).await;
+            ack(state, q).await;
         }
         MenuAction::ToggleLang(lang) => {
             let (settings, toast) =
@@ -730,6 +734,17 @@ async fn toggle_lang(
     Ok((settings, toast))
 }
 
+/// Silent callback answer: dismisses the client's loading spinner on
+/// navigation actions that have no toast to show.
+async fn ack(state: &AppState, q: &frankenstein::types::CallbackQuery) {
+    let params = AnswerCallbackQueryParams::builder()
+        .callback_query_id(q.id.clone())
+        .build();
+    if let Err(e) = state.api.answer_callback_query(&params).await {
+        warn!(error = %e, "answer_callback_query failed");
+    }
+}
+
 async fn error_answer(state: &AppState, q: &frankenstein::types::CallbackQuery, e: anyhow::Error) {
     warn!(error = %e, "settings update failed");
     let params = AnswerCallbackQueryParams::builder()
@@ -883,6 +898,7 @@ mod tests {
         let on = correction_html(true, true);
         assert!(on.contains("/l"), "manual /l note missing: {on}");
         assert!(on.contains("Выключить"), "action label missing: {on}");
+        assert!(on.contains("style=\"danger\""), "disable is red: {on}");
         assert!(
             rows(&on).iter().any(|r| {
                 r.contains("s:onoff")
@@ -920,6 +936,7 @@ mod tests {
             html.contains("администратора"),
             "rights note missing: {html}"
         );
+        assert!(html.contains("style=\"danger\""), "disable is red: {html}");
         assert!(
             rows(&html).iter().any(|r| {
                 r.contains("s:replace")
