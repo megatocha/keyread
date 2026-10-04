@@ -14,16 +14,16 @@ RUN apk add --no-cache musl-dev
 # has no compile progress bar).
 COPY Cargo.toml Cargo.lock scripts/cargo-bar.sh ./
 RUN mkdir -p src && echo "fn main() {}" > src/main.rs
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/build/target \
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-target,target=/build/target \
     sh ./cargo-bar.sh cargo build --release --locked -v
 
 # Application layer: only the bot crate itself recompiles here.
 COPY src src
 COPY dictionaries dictionaries
 COPY migrations migrations
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/build/target \
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-target,target=/build/target \
     touch src/main.rs \
     && rm -f target/release/keyread \
     && sh ./cargo-bar.sh cargo build --release --locked -v \

@@ -94,5 +94,17 @@ END { if (failed) exit 1 }
 rc=$?
 kill "$hb" 2>/dev/null
 wait "$hb" 2>/dev/null
+# Deterministic closing line: the unit total is approximate (the lockfile
+# also counts dev- and platform-dependencies cargo never builds), so the
+# bar alone may stall below 100% before this.
+if [ "$rc" -eq 0 ]; then
+    full_bar=""
+    i=0
+    while [ "$i" -lt 30 ]; do
+        full_bar="${full_bar}█"
+        i=$(( i + 1 ))
+    done
+    printf 'progress [%s] 100%% (%d/%d) build finished\n' "$full_bar" "$total"
+fi
 rm -f "$cur"
 exit "$rc"
