@@ -97,7 +97,14 @@ impl Storage {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(Duration::from_secs(5))
-            .foreign_keys(true);
+            // Planner statistics refresh on pooled-connection close.
+            .optimize_on_close(true, None)
+            // Page cache per connection (negative = kilobytes).
+            .pragma("cache_size", "-64000")
+            // Cap the WAL file; our writes are tiny either way.
+            .pragma("journal_size_limit", "32768")
+            // Sorts and temp tables (stats ORDER BY) live in RAM.
+            .pragma("temp_store", "MEMORY");
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(options)
@@ -284,13 +291,13 @@ impl Storage {
     /// Whether the user muted the "replacement mode" notification in a chat.
     pub async fn is_replacement_muted(&self, chat_id: i64, user_id: u64) -> bool {
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM replacement_mutes WHERE chat_id = ? AND user_id = ?",
+            "SELECT EXISTS(SELECT 1 FROM replacement_mutes WHERE chat_id = ? AND user_id = ?)",
         )
         .bind(chat_id)
         .bind(user_id as i64)
         .fetch_one(&self.pool)
         .await
-        .map(|c| c > 0)
+        .map(|c| c != 0)
         .unwrap_or(false)
     }
 
@@ -484,6 +491,26 @@ mod tests {
             st.chat_settings(chat).await.unwrap().blocked,
             vec![Lang::He, Lang::Uk]
         );
+    }
+
+    #[tokio::test]
+    async fn connection_tuning_applies() {
+        let st = tmp_storage().await;
+        let journal: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+        assert_eq!(journal.to_lowercase(), "wal");
+        let cache: i64 = sqlx::query_scalar("PRAGMA cache_size")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+        assert_eq!(cache, -64000);
+        let wal_cap: i64 = sqlx::query_scalar("PRAGMA journal_size_limit")
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+        assert_eq!(wal_cap, 32768);
     }
 
     #[tokio::test]

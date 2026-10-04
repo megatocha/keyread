@@ -137,22 +137,27 @@ async fn handle_forced(
     }
     // Manual lookups ignore both master switches (explicit request), but
     // still respect target and blocked languages.
-    let chat = match state.storage.chat_settings(chat_id).await {
+    let author_id = author.as_ref().map(|(id, _)| *id);
+    let user_fut = async {
+        match author_id {
+            Some(id) => state.storage.user_settings(id).await,
+            None => Ok(UserSettings::default()),
+        }
+    };
+    let (chat, user) = tokio::join!(state.storage.chat_settings(chat_id), user_fut);
+    let chat = match chat {
         Ok(s) => s,
         Err(e) => {
             warn!(error = %e, "chat_settings failed; using defaults");
             ChatSettings::default()
         }
     };
-    let user = match author {
-        Some((id, _)) => match state.storage.user_settings(id).await {
-            Ok(u) => u,
-            Err(e) => {
-                warn!(error = %e, "user_settings failed; using defaults");
-                UserSettings::default()
-            }
-        },
-        None => UserSettings::default(),
+    let user = match user {
+        Ok(u) => u,
+        Err(e) => {
+            warn!(error = %e, "user_settings failed; using defaults");
+            UserSettings::default()
+        }
     };
     let targets = effective_targets(&chat, &user, &state.cfg.enabled_langs);
     match state.engine.analyze_forced(args, Some(&targets)) {
@@ -192,17 +197,22 @@ pub async fn message(state: &AppState, msg: &Message) {
         return;
     }
 
-    let settings = match state.storage.chat_settings(msg.chat.id).await {
+    // The two settings rows are independent: load them concurrently.
+    // Personal layer: the author's DM settings follow them into every
+    // chat. The personal switch can only opt out on top of the chat
+    // switch, never force corrections into a chat that disabled them.
+    let (settings, user) = tokio::join!(
+        state.storage.chat_settings(msg.chat.id),
+        state.storage.user_settings(from.id)
+    );
+    let settings = match settings {
         Ok(s) => s,
         Err(e) => {
             warn!(error = %e, "chat_settings failed; skipping message");
             return;
         }
     };
-    // Personal layer: the author's DM settings follow them into every
-    // chat. The personal switch can only opt out on top of the chat
-    // switch, never force corrections into a chat that disabled them.
-    let user = match state.storage.user_settings(from.id).await {
+    let user = match user {
         Ok(u) => u,
         Err(e) => {
             warn!(error = %e, "user_settings failed; using defaults");

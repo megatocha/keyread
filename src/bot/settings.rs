@@ -723,18 +723,18 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
             }
         }
         MenuAction::Stats => {
-            let stats = state.storage.pair_stats(chat_id).await.unwrap_or_default();
-            let top = state.storage.user_top(chat_id, 5).await.unwrap_or_default();
-            let chat = state
-                .storage
-                .chat_settings(chat_id)
-                .await
-                .unwrap_or_default();
+            // The three reads are independent: fire them concurrently.
+            let (stats, top, chat) = tokio::join!(
+                state.storage.pair_stats(chat_id),
+                state.storage.user_top(chat_id, 5),
+                state.storage.chat_settings(chat_id)
+            );
+            let chat = chat.unwrap_or_default();
             let html = stats_html(
-                &stats,
+                &stats.unwrap_or_default(),
                 chat.corrections,
                 chat.last_correction_at.as_deref(),
-                &top,
+                &top.unwrap_or_default(),
             );
             refresh(state, chat_id, menu_message_id, html).await;
             ack(state, q).await;
