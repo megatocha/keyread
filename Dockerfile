@@ -16,6 +16,7 @@ COPY Cargo.toml Cargo.lock scripts/cargo-bar.sh ./
 RUN mkdir -p src && echo "fn main() {}" > src/main.rs
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-target,target=/build/target \
+    echo "CARGO_HOME=${CARGO_HOME:-<unset>}"; du -sh /usr/local/cargo/registry /build/target 2>/dev/null || true; \
     sh ./cargo-bar.sh cargo build --release --locked -v
 
 # Application layer: only the bot crate itself recompiles here.
