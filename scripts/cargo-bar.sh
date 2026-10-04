@@ -20,7 +20,7 @@ case "$total" in '' | *[!0-9]*) total=0 ;; esac
 if sleep 0.1 2>/dev/null; then TICK=0.1; HB_EVERY=50; else TICK=1; HB_EVERY=5; fi
 # The opening zero snapshot always goes out first, even if cargo itself
 # stays silent (fully cached build).
-printf 'progress []   0%% (0/%d) (0s)\n' "$total"
+printf 'progress [%30s]   0%% (0/%d) (0s)\n' "" "$total"
 start=$(date +%s)
 cur=$(mktemp /tmp/cargo-bar.XXXXXX)
 last=""
@@ -50,11 +50,11 @@ stall=0
     done
 ) &
 hb=$!
-"$@" 2>&1 | awk -v total="$total" -v full="█" -v empty="░" \
+"$@" 2>&1 | awk -v total="$total" -v full="█" \
     -v p1="▏" -v p2="▎" -v p3="▍" -v p4="▌" -v p5="▋" -v p6="▊" -v p7="▉" \
     -v curfile="$cur" '
 function part(k) {
-  if (k <= 0) return empty
+  if (k <= 0) return " "
   if (k == 1) return p1
   if (k == 2) return p2
   if (k == 3) return p3
@@ -69,8 +69,11 @@ function bar(pct,   s, i, eighths, f, r) {
   f = int(eighths / 8)
   r = int(eighths % 8)
   s = ""
-  for (i = 0; i < f && i < 30; i++) s = (s full)
-  if (f < 30 && r > 0) s = (s part(r))
+  for (i = 0; i < 30; i++) {
+    if (i < f) s = (s full)
+    else if (i == f) s = (s part(r))
+    else s = (s " ")
+  }
   return s
 }
 /^ *(Fresh|Compiling) / {
