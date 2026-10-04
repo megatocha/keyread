@@ -19,6 +19,7 @@ use crate::state::AppState;
 use crate::storage::{ChatSettings, UserSettings};
 
 use super::commands::{self, Command};
+use super::send_with_retry;
 
 /// Max reply length with a safety margin for the template (Telegram limit
 /// is 4096).
@@ -93,7 +94,7 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
         .chat_id(chat_id)
         .text(text)
         .build();
-    if let Err(e) = state.api.send_message(&params).await {
+    if let Err(e) = send_with_retry("command answer", || state.api.send_message(&params)).await {
         warn!(error = %e, "failed to send command answer");
     }
 }
@@ -340,7 +341,7 @@ async fn send_correction(state: &AppState, chat_id: i64, reply: &str) {
             show_above_text: None,
         })
         .build();
-    if let Err(e) = state.api.send_message(&params).await {
+    if let Err(e) = send_with_retry("correction", || state.api.send_message(&params)).await {
         warn!(error = %e, "failed to send correction");
         state.metrics.send_errors.fetch_add(1, Ordering::Relaxed);
     }
@@ -374,7 +375,7 @@ async fn send_replacement(state: &AppState, msg: &Message, from: &User, translat
     if let Some(reply_parameters) = reply_to_parent(msg) {
         params.reply_parameters = Some(reply_parameters);
     }
-    if let Err(e) = state.api.send_message(&params).await {
+    if let Err(e) = send_with_retry("replacement", || state.api.send_message(&params)).await {
         warn!(error = %e, "failed to send replacement message");
     }
 }
@@ -497,7 +498,9 @@ async fn delete_one(
         .chat_id(chat_id)
         .message_id(message_id)
         .build();
-    state.api.delete_message(&params).await.map(|_| ())
+    send_with_retry("delete message", || state.api.delete_message(&params))
+        .await
+        .map(|_| ())
 }
 
 /// Tell the author about replacement mode, unless they muted it.
@@ -582,9 +585,7 @@ async fn copy_with_translation(
     if let Some(reply_parameters) = reply_to_parent(msg) {
         params.reply_parameters = Some(reply_parameters);
     }
-    state
-        .api
-        .copy_message(&params)
+    send_with_retry("copy media", || state.api.copy_message(&params))
         .await
         .map(|resp| resp.result.message_id)
 }
@@ -619,7 +620,11 @@ async fn send_replacement_notification(state: &AppState, chat_id: i64, user_id: 
             force_reply: None,
         })
         .build();
-    if let Err(e) = state.api.edit_ephemeral_message_reply_markup(&params).await {
+    if let Err(e) = send_with_retry("ephemeral markup", || {
+        state.api.edit_ephemeral_message_reply_markup(&params)
+    })
+    .await
+    {
         warn!(error = %e, "failed to patch mute button");
     }
 }
@@ -683,7 +688,7 @@ async fn post_ephemeral(
     if let Some(reply_markup) = reply_markup {
         params.reply_markup = Some(reply_markup);
     }
-    match state.api.send_message(&params).await {
+    match send_with_retry("ephemeral message", || state.api.send_message(&params)).await {
         Ok(resp) => Ok(resp.result.ephemeral_message_id),
         Err(e) => {
             warn!(error = %e, "failed to send ephemeral message");
@@ -740,7 +745,11 @@ async fn delete_ephemeral(state: &AppState, chat_id: i64, user_id: u64, ephemera
         receiver_user_id: user_id,
         ephemeral_message_id: ephemeral_id,
     };
-    if let Err(e) = state.api.delete_ephemeral_message(&params).await {
+    if let Err(e) = send_with_retry("delete ephemeral", || {
+        state.api.delete_ephemeral_message(&params)
+    })
+    .await
+    {
         warn!(error = %e, "deleteEphemeralMessage failed");
     }
 }

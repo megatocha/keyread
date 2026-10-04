@@ -19,6 +19,8 @@ use crate::layouts::Lang;
 use crate::state::AppState;
 use crate::storage::{ChatSettings, UserSettings};
 
+use super::send_with_retry;
+
 /// Which config the menu edits: the chat's shared config (groups, admins
 /// only) or the user's personal config (DM with the bot, always allowed).
 /// The DM switch follows the user into every chat, subject to per-setting
@@ -264,7 +266,11 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>, inv
         })
         .disable_notification(true)
         .build();
-    if let Err(e) = state.api.send_rich_message(&params).await {
+    if let Err(e) = send_with_retry("rich settings menu", || {
+        state.api.send_rich_message(&params)
+    })
+    .await
+    {
         warn!(error = %e, "failed to send rich settings menu");
     }
 }
@@ -517,7 +523,11 @@ async fn refresh(state: &AppState, chat_id: i64, message_id: i32, html: String) 
         .message_id(message_id)
         .rich_message(rich_message)
         .build();
-    if let Err(e) = state.api.edit_message_text(&params).await {
+    if let Err(e) = send_with_retry("edit settings menu", || {
+        state.api.edit_message_text(&params)
+    })
+    .await
+    {
         // Editing with identical content is a normal outcome, not an error.
         if !e.to_string().contains("message is not modified") {
             warn!(error = %e, "failed to refresh rich settings menu");
@@ -845,7 +855,9 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 .chat_id(chat_id)
                 .message_id(menu_message_id)
                 .build();
-            if let Err(e) = state.api.delete_message(&params).await {
+            if let Err(e) =
+                send_with_retry("delete settings menu", || state.api.delete_message(&params)).await
+            {
                 warn!(error = %e, "failed to delete settings menu");
             }
             let params = AnswerCallbackQueryParams::builder()
@@ -869,7 +881,7 @@ pub(crate) async fn can_manage_settings(state: &AppState, chat: &Chat, user: &Us
         .chat_id(chat.id)
         .user_id(user.id)
         .build();
-    match state.api.get_chat_member(&params).await {
+    match send_with_retry("get chat member", || state.api.get_chat_member(&params)).await {
         Ok(resp) => matches!(
             resp.result,
             ChatMember::Creator(_) | ChatMember::Administrator(_)

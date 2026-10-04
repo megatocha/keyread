@@ -8,6 +8,8 @@ use tracing::warn;
 
 use crate::state::AppState;
 
+use super::send_with_retry;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Start,
@@ -78,7 +80,7 @@ pub async fn set_my_commands(state: &AppState) {
     let params = frankenstein::methods::SetMyCommandsParams::builder()
         .commands(commands)
         .build();
-    if let Err(e) = state.api.set_my_commands(&params).await {
+    if let Err(e) = send_with_retry("settings menu", || state.api.set_my_commands(&params)).await {
         warn!(error = %e, "set_my_commands failed; continuing");
     }
 }
