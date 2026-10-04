@@ -111,6 +111,20 @@ cargo run --release
 | `HEALTH_PORT`          | `8080`            | порт health/metrics (0 — выключить)         |
 | `LOG_LEVEL`            | `info`            | уровень логов (tracing)                     |
 | `LOG_FORMAT`           | `text`            | `text` или `json`                           |
+| `BACKUP_PATH`            | (рядом с базой)   | Файл онлайн-бэкапа базы                     |
+| `BACKUP_INTERVAL_SECS`  | `86400`           | Пауза между бэкапами, секунды (0 — выкл)    |
+
+## Бэкапы
+
+Бот раз в сутки пишет онлайн-копию базы (`VACUUM INTO`, без остановки) в файл из `BACKUP_PATH` — по умолчанию `<база>-backup.db` рядом с базой. Интервал — `BACKUP_INTERVAL_SECS`, `0` отключает. Первая копия пишется сразу на старте — заодно проверяется, что путь доступен для записи.
+
+Восстановление: останови бота, положи бэкап на место файла базы и запусти обратно:
+
+```bash
+docker compose stop
+docker run --rm -v keyread-data:/data alpine cp /data/keyread-backup.db /data/keyread.db
+docker compose start
+```
 
 ## Health и метрики
 
@@ -137,7 +151,7 @@ cargo run --release
 ## Разработка
 
 ```bash
-cargo test          # 59 тестов: раскладки, скоринг, калибровка движка
+cargo test          # 102 тестов: раскладки, скоринг, калибровка движка
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```

@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use anyhow::Result;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::detection::{DetectionConfig, Engine};
@@ -81,11 +81,27 @@ async fn run(cfg: Config) -> Result<()> {
     let api = frankenstein::client_reqwest::Bot::new(&cfg.bot_token);
     // getMe validates the token and gives the bot's @username, which the
     // command parser needs to filter out commands addressed to other bots.
-    let bot_username = match bot::commands::bot_username(&api).await {
-        Ok(username) => username,
-        Err(e) => {
-            error!("getMe failed (check BOT_TOKEN): {e:#}");
-            return Err(anyhow::anyhow!("getMe failed: invalid bot token?"));
+    // A bad token fails fast; anything else (no network, Telegram down)
+    // retries with backoff instead of crash-looping the container.
+    let bot_username = {
+        let mut wait = std::time::Duration::from_secs(2);
+        loop {
+            match bot::commands::bot_username(&api).await {
+                Ok(username) => break username,
+                Err(e) if bot::commands::is_invalid_token(&e) => {
+                    error!("getMe failed (check BOT_TOKEN): {e:#}");
+                    return Err(anyhow::anyhow!("getMe failed: invalid bot token?"));
+                }
+                Err(e) => {
+                    warn!(
+                        error = %e,
+                        wait_s = wait.as_secs(),
+                        "getMe failed, retrying"
+                    );
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(std::time::Duration::from_secs(30));
+                }
+            }
         }
     };
     info!(username = ?bot_username, "bot authorized");
@@ -107,7 +123,38 @@ async fn run(cfg: Config) -> Result<()> {
         });
     }
 
+    if cfg.backup_interval_secs != 0 {
+        let backup_storage = state.storage.clone();
+        let backup_path = cfg.backup_path.clone();
+        let backup_interval = cfg.backup_interval_secs;
+        tokio::spawn(async move {
+            backup_loop(backup_storage, backup_path, backup_interval).await;
+        });
+    }
+
     bot::run(state).await
+}
+
+/// Periodic online backup of the database file. The first backup runs
+/// immediately, which also fails fast on an unwritable backup path.
+async fn backup_loop(storage: Storage, path: std::path::PathBuf, interval_secs: u64) {
+    use tokio::time::Duration;
+    info!(path = %path.display(), every_s = interval_secs, "backup loop started");
+    let mut tick = tokio::time::interval(Duration::from_secs(interval_secs.max(1)));
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                match storage.backup_to(&path).await {
+                    Ok(()) => info!(path = %path.display(), "database backup written"),
+                    Err(e) => error!(error = %e, "database backup failed"),
+                }
+            }
+            _ = bot::shutdown_signal() => {
+                info!("backup loop stopped");
+                return;
+            }
+        }
+    }
 }
 
 fn init_tracing(level: &str, json: bool) {

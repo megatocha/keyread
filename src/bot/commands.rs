@@ -85,16 +85,48 @@ pub async fn set_my_commands(state: &AppState) {
     }
 }
 
-/// Fetch the bot's own @username via `getMe`. Fails on an invalid token —
+/// Fetch the bot's own @username via `getMe`. Fails on an invalid token -
 /// callers treat that as fatal.
 pub async fn bot_username(api: &Bot) -> anyhow::Result<Option<String>> {
     let me = api.get_me().await?;
     Ok(me.result.username)
 }
 
+/// Whether a `getMe` failure means the token itself is bad (HTTP 401):
+/// retrying is pointless, fail fast. Anything else (network blips,
+/// Telegram hiccups) is worth retrying with backoff.
+pub fn is_invalid_token(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<frankenstein::Error>(),
+        Some(frankenstein::Error::Api(resp)) if resp.error_code == 401
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frankenstein::response::{ErrorResponse, ResponseParameters};
+
+    fn api_error(code: u64) -> anyhow::Error {
+        frankenstein::Error::Api(ErrorResponse {
+            ok: false,
+            description: "error".to_string(),
+            error_code: code,
+            parameters: Some(ResponseParameters {
+                migrate_to_chat_id: None,
+                retry_after: None,
+            }),
+        })
+        .into()
+    }
+
+    #[test]
+    fn invalid_token_means_401_only() {
+        assert!(is_invalid_token(&api_error(401)));
+        assert!(!is_invalid_token(&api_error(429)));
+        assert!(!is_invalid_token(&api_error(500)));
+        assert!(!is_invalid_token(&anyhow::anyhow!("boom")));
+    }
 
     #[test]
     fn parses_basic_commands() {
