@@ -191,16 +191,22 @@ pub struct Engine {
 
 impl Engine {
     /// Build the engine for all languages. Heavy: loads and indexes all
-    /// dictionaries (call once at startup).
+    /// dictionaries (call once at startup). Per-language scorers are
+    /// independent, so they build on scoped threads.
     pub fn new(cfg: DetectionConfig, default_targets: Vec<Lang>) -> Self {
         let scorer_cfg = ScorerConfig::default();
-        let mut scorers = HashMap::new();
-        for &lang in ALL_LANGS.iter() {
-            scorers.insert(
-                lang,
-                LanguageScorer::new(dictionary::text(lang), scorer_cfg.clone()),
-            );
-        }
+        let scorers: HashMap<Lang, LanguageScorer> = std::thread::scope(|s| {
+            ALL_LANGS
+                .iter()
+                .map(|&lang| {
+                    let cfg = scorer_cfg.clone();
+                    s.spawn(move || (lang, LanguageScorer::new(dictionary::text(lang), cfg)))
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().expect("scorer thread panicked"))
+                .collect()
+        });
         let pairs = build_pair_maps(&ALL_LANGS)
             .into_iter()
             .filter(|p| !p.is_empty())
