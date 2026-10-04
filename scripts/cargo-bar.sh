@@ -87,6 +87,10 @@ function bar(pct,   s, i, eighths, f, r) {
   next
 }
 /^ *Running / { next }
+/^ *(Updating|Downloading|Downloaded) / {
+  if (!fetching++) print "fetching dependencies..."
+  next
+}
 /^error/ { failed = 1 }
 { print }
 END { if (failed) exit 1 }
@@ -104,7 +108,7 @@ if [ "$rc" -eq 0 ]; then
         full_bar="${full_bar}█"
         i=$(( i + 1 ))
     done
-    printf 'progress [%s] 100%% (%d/%d) build finished\n' "$full_bar" "$total"
+    printf 'progress [%s] 100%% (%d/%d) build finished\n' "$full_bar" "$total" "$total"
 fi
 rm -f "$cur"
 exit "$rc"
