@@ -20,13 +20,7 @@ case "$total" in '' | *[!0-9]*) total=0 ;; esac
 if sleep 0.1 2>/dev/null; then TICK=0.1; HB_EVERY=50; else TICK=1; HB_EVERY=5; fi
 # The opening zero snapshot always goes out first, even if cargo itself
 # stays silent (fully cached build).
-empty_bar=""
-i=0
-while [ "$i" -lt 30 ]; do
-    empty_bar="${empty_bar}░"
-    i=$(( i + 1 ))
-done
-printf 'progress [%s]   0%% (0/%d) (0s)\n' "$empty_bar" "$total"
+printf 'progress []   0%% (0/%d) (0s)\n' "$total"
 start=$(date +%s)
 cur=$(mktemp /tmp/cargo-bar.XXXXXX)
 last=""
@@ -75,11 +69,8 @@ function bar(pct,   s, i, eighths, f, r) {
   f = int(eighths / 8)
   r = int(eighths % 8)
   s = ""
-  for (i = 0; i < 30; i++) {
-    if (i < f) s = (s full)
-    else if (i == f) s = (s part(r))
-    else s = (s empty)
-  }
+  for (i = 0; i < f && i < 30; i++) s = (s full)
+  if (f < 30 && r > 0) s = (s part(r))
   return s
 }
 /^ *(Fresh|Compiling) / {
