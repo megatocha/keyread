@@ -1,21 +1,33 @@
 //! Health and metrics HTTP endpoints (for Docker HEALTHCHECK / monitoring).
 
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use tracing::{error, info};
 
-use crate::state::AppState;
+use crate::state::Metrics;
+use crate::storage::Storage;
 
-pub fn router(state: AppState) -> Router {
+/// What the health server needs. Deliberately smaller than [`AppState`]:
+/// the endpoints must already serve while the engine is still building
+/// and Telegram is still down.
+#[derive(Clone)]
+pub struct HealthDeps {
+    pub storage: Storage,
+    pub metrics: Arc<Metrics>,
+}
+
+pub fn router(state: HealthDeps) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
         .with_state(state)
 }
 
-async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
+async fn healthz(State(state): State<HealthDeps>) -> (StatusCode, Json<serde_json::Value>) {
     let db_ok = state.storage.ping().await;
     let status = if db_ok {
         StatusCode::OK
@@ -31,13 +43,13 @@ async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<serde_json:
     )
 }
 
-async fn metrics(State(state): State<AppState>) -> String {
-    state.metrics().render()
+async fn metrics(State(state): State<HealthDeps>) -> String {
+    state.metrics.render()
 }
 
 /// Serve health endpoints until the process is asked to shut down.
 pub async fn serve(
-    state: AppState,
+    state: HealthDeps,
     port: u16,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) {

@@ -272,6 +272,7 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>, inv
     .await
     {
         warn!(error = %e, "failed to send rich settings menu");
+        state.metrics.note_send_error();
     }
 }
 
@@ -553,6 +554,25 @@ pub enum MenuAction {
     Close,
 }
 
+/// Stable metric label for a settings-menu action (`toggle_lang:he` keeps
+/// the language — still a bounded set).
+fn callback_name(action: &MenuAction) -> String {
+    match action {
+        MenuAction::ToggleEnabled => "toggle_enabled".to_string(),
+        MenuAction::ToggleReplacement => "toggle_replacement".to_string(),
+        MenuAction::OpenCorrection => "open_correction".to_string(),
+        MenuAction::OpenReplacement => "open_replacement".to_string(),
+        MenuAction::OpenLangs => "open_langs".to_string(),
+        MenuAction::ToggleLang(lang) => format!("toggle_lang:{}", lang.code()),
+        MenuAction::FlipAll => "flip_all".to_string(),
+        MenuAction::OpenBlocks => "open_blocks".to_string(),
+        MenuAction::ToggleBlock(lang) => format!("toggle_block:{}", lang.code()),
+        MenuAction::Stats => "stats".to_string(),
+        MenuAction::Root => "root".to_string(),
+        MenuAction::Close => "close".to_string(),
+    }
+}
+
 fn parse_action(data: &str) -> Option<MenuAction> {
     let parts: Vec<&str> = data.split(':').collect();
     if parts.first() != Some(&"s") || parts.len() < 2 {
@@ -638,6 +658,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
     let enabled_langs = state.cfg.enabled_langs.clone();
     let is_group = is_group_chat(&message.chat);
     let menu = load_menu(state, layer, chat_id, user_id).await;
+    state.metrics.note_callback(&callback_name(&action));
 
     match action {
         MenuAction::OpenCorrection => {

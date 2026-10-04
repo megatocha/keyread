@@ -39,7 +39,15 @@ pub async fn update(state: &AppState, msg: &Message) {
 }
 
 pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
-    state.metrics.commands.fetch_add(1, Ordering::Relaxed);
+    let cmd_name = match &cmd {
+        Command::Start => "start",
+        Command::Help => "help",
+        Command::Settings => "settings",
+        Command::On => "on",
+        Command::Off => "off",
+        Command::L(_) => "l",
+    };
+    state.metrics.note_command(cmd_name);
     let chat_id = msg.chat.id;
     if let Command::Settings = cmd {
         let invoker = msg.from.as_deref().map(|u| u.id);
@@ -96,6 +104,7 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
         .build();
     if let Err(e) = send_with_retry("command answer", || state.api.send_message(&params)).await {
         warn!(error = %e, "failed to send command answer");
+        state.metrics.note_send_error();
     }
 }
 
@@ -343,7 +352,7 @@ async fn send_correction(state: &AppState, chat_id: i64, reply: &str) {
         .build();
     if let Err(e) = send_with_retry("correction", || state.api.send_message(&params)).await {
         warn!(error = %e, "failed to send correction");
-        state.metrics.send_errors.fetch_add(1, Ordering::Relaxed);
+        state.metrics.note_send_error();
     }
 }
 
@@ -377,6 +386,7 @@ async fn send_replacement(state: &AppState, msg: &Message, from: &User, translat
     }
     if let Err(e) = send_with_retry("replacement", || state.api.send_message(&params)).await {
         warn!(error = %e, "failed to send replacement message");
+        state.metrics.note_send_error();
     }
 }
 
@@ -545,6 +555,7 @@ async fn replace_media(state: &AppState, msg: &Message, from: &User, translation
         Ok(id) => id,
         Err(e) => {
             warn!(error = %e, chat = msg.chat.id, "cannot copy media for replacement");
+            state.metrics.note_send_error();
             return false;
         }
     };
@@ -692,6 +703,7 @@ async fn post_ephemeral(
         Ok(resp) => Ok(resp.result.ephemeral_message_id),
         Err(e) => {
             warn!(error = %e, "failed to send ephemeral message");
+            state.metrics.note_send_error();
             Err(e)
         }
     }
@@ -805,6 +817,7 @@ pub async fn mute_replacement_callback(state: &AppState, q: &frankenstein::types
     let Some((chat_id, user_id, ephemeral_id)) = parse_mute_data(data) else {
         return;
     };
+    state.metrics.note_callback("mute");
     // The ephemeral notice is visible only to its receiver; ignore presses
     // from anyone else so one user cannot mute another.
     if q.from.id != user_id {

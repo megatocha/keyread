@@ -20,7 +20,7 @@ use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::detection::{DetectionConfig, Engine};
-use crate::state::AppState;
+use crate::state::{AppState, Metrics};
 use crate::storage::Storage;
 
 fn main() -> ExitCode {
@@ -30,7 +30,10 @@ fn main() -> ExitCode {
     let log_json = std::env::var("LOG_FORMAT")
         .map(|f| f.eq_ignore_ascii_case("json"))
         .unwrap_or(false);
-    init_tracing(&log_level, log_json);
+    if let Err(e) = init_tracing(&log_level, log_json) {
+        eprintln!("logging init failed: {e:#}");
+        return ExitCode::FAILURE;
+    }
 
     let cfg = match Config::from_env() {
         Ok(cfg) => cfg,
@@ -64,6 +67,29 @@ async fn run(cfg: Config) -> Result<()> {
 
     let storage = Storage::open(&cfg.db_path).await?;
     info!(path = %cfg.db_path.display(), "database ready");
+
+    // Metrics live outside AppState so the health endpoint can serve them
+    // while the engine is still building and Telegram is still down.
+    // Uptime counts from here, including startup itself.
+    let metrics = std::sync::Arc::new(Metrics::default());
+    metrics.started_at.store(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        Ordering::Relaxed,
+    );
+
+    if cfg.health_port != 0 {
+        let health_state = crate::health::HealthDeps {
+            storage: storage.clone(),
+            metrics: metrics.clone(),
+        };
+        let port = cfg.health_port;
+        tokio::spawn(async move {
+            health::serve(health_state, port, bot::shutdown_signal()).await;
+        });
+    }
 
     let started = Instant::now();
     let engine = Engine::new(
@@ -106,22 +132,7 @@ async fn run(cfg: Config) -> Result<()> {
     };
     info!(username = ?bot_username, "bot authorized");
 
-    let state = AppState::new(cfg.clone(), api, bot_username, engine, storage);
-    state.metrics.started_at.store(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
-        Ordering::Relaxed,
-    );
-
-    if cfg.health_port != 0 {
-        let health_state = state.clone();
-        let port = cfg.health_port;
-        tokio::spawn(async move {
-            health::serve(health_state, port, bot::shutdown_signal()).await;
-        });
-    }
+    let state = AppState::new(cfg.clone(), api, bot_username, engine, storage, metrics);
 
     if cfg.backup_interval_secs != 0 {
         let backup_storage = state.storage.clone();
@@ -157,13 +168,14 @@ async fn backup_loop(storage: Storage, path: std::path::PathBuf, interval_secs: 
     }
 }
 
-fn init_tracing(level: &str, json: bool) {
+fn init_tracing(level: &str, json: bool) -> anyhow::Result<()> {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
-    use tracing_subscriber::EnvFilter;
 
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(level));
+    // An explicitly set RUST_LOG parses strictly: a typo must fail the
+    // start instead of silently falling back to the default level.
+    let explicit = std::env::var("RUST_LOG").ok();
+    let filter = resolve_filter(explicit, level)?;
 
     if json {
         tracing_subscriber::registry()
@@ -175,5 +187,33 @@ fn init_tracing(level: &str, json: bool) {
             .with(filter)
             .with(tracing_subscriber::fmt::layer())
             .init();
+    }
+    Ok(())
+}
+
+fn resolve_filter(
+    rust_log: Option<String>,
+    level: &str,
+) -> anyhow::Result<tracing_subscriber::EnvFilter> {
+    match rust_log.filter(|s| !s.trim().is_empty()) {
+        None => Ok(tracing_subscriber::EnvFilter::new(level)),
+        Some(spec) => spec
+            .parse()
+            .map_err(|e| anyhow::anyhow!("invalid RUST_LOG {spec:?}: {e:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_rust_log_fails_strictly() {
+        // Absent or blank: fall back to the configured level.
+        assert!(resolve_filter(None, "info").is_ok());
+        assert!(resolve_filter(Some("  ".to_string()), "info").is_ok());
+        // Present: parsed strictly, typos fail the start.
+        assert!(resolve_filter(Some("info".to_string()), "debug").is_ok());
+        assert!(resolve_filter(Some("[[[".to_string()), "info").is_err());
     }
 }

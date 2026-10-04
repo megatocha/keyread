@@ -45,6 +45,6 @@ VOLUME /data
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+    CMD if [ "${HEALTH_PORT:-8080}" = "0" ]; then exit 0; else wget -qO- http://127.0.0.1:${HEALTH_PORT:-8080}/healthz || exit 1; fi
 
 ENTRYPOINT ["/usr/local/bin/keyread"]
