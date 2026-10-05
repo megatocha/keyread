@@ -1,6 +1,6 @@
 //! Environment-driven configuration with validation.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use anyhow::{bail, Context, Result};
@@ -21,11 +21,6 @@ pub struct Config {
     pub threshold_nats: f64,
     /// Port for the health/metrics HTTP server; 0 disables the server.
     pub health_port: u16,
-    /// Where to write periodic online backups (`VACUUM INTO`); defaults to
-    /// `<db>-backup.db` next to the database file.
-    pub backup_path: PathBuf,
-    /// Seconds between backups; 0 disables them.
-    pub backup_interval_secs: u64,
 }
 
 impl Config {
@@ -88,15 +83,6 @@ impl Config {
             .parse()
             .context("HEALTH_PORT must be a port number")?;
 
-        let backup_path = match get("BACKUP_PATH") {
-            Some(raw) => PathBuf::from(raw),
-            None => default_backup_path(&db_path),
-        };
-        let backup_interval_secs: u64 = get("BACKUP_INTERVAL_SECS")
-            .unwrap_or_else(|| "86400".into())
-            .parse()
-            .context("BACKUP_INTERVAL_SECS must be a non-negative number of seconds")?;
-
         Ok(Self {
             bot_token,
             db_path,
@@ -104,23 +90,8 @@ impl Config {
             reply_template,
             threshold_nats,
             health_port,
-            backup_path,
-            backup_interval_secs,
         })
     }
-}
-
-/// `<stem>-backup.<ext>` next to the database file.
-fn default_backup_path(db: &Path) -> PathBuf {
-    let name = db
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "keyread.db".into());
-    let backup_name = match name.rsplit_once('.') {
-        Some((stem, ext)) => format!("{stem}-backup.{ext}"),
-        None => format!("{name}-backup"),
-    };
-    db.with_file_name(backup_name)
 }
 
 #[cfg(test)]
@@ -148,8 +119,6 @@ mod tests {
         assert_eq!(cfg.reply_template, "🔄 {translation}");
         assert_eq!(cfg.threshold_nats, 1.0);
         assert_eq!(cfg.health_port, 8080);
-        assert_eq!(cfg.backup_interval_secs, 86400);
-        assert_eq!(cfg.backup_path, PathBuf::from("data/keyread-backup.db"));
     }
 
     #[test]

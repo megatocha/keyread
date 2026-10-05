@@ -377,30 +377,6 @@ impl Storage {
         Ok(())
     }
 
-    /// Online backup into another file. `VACUUM INTO` works on a live WAL
-    /// database and needs no downtime, but refuses to overwrite: the
-    /// previous backup is removed first, so every run ends with exactly
-    /// one fresh copy. The filename goes in as a quoted literal (bound
-    /// parameters are not accepted here); the path comes from the
-    /// operator's own config.
-    pub async fn backup_to(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            if !dir.as_os_str().is_empty() {
-                tokio::fs::create_dir_all(dir).await?;
-            }
-        }
-        match tokio::fs::remove_file(path).await {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        let literal = path.to_string_lossy().replace('\'', "''");
-        sqlx::query(&format!("VACUUM INTO '{literal}'"))
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
     /// Health probe for `/healthz`.
     pub async fn ping(&self) -> bool {
         sqlx::query("SELECT 1").execute(&self.pool).await.is_ok()
@@ -624,32 +600,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(wal_cap, 32768);
-    }
-
-    #[tokio::test]
-    async fn backup_roundtrips_data() {
-        let st = tmp_storage().await;
-        st.set_enabled(7, false).await.unwrap();
-        st.bump_user(7, 100, "Тест").await.unwrap();
-        let dst = std::env::temp_dir().join(format!(
-            "keyread-backup-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let dst = dst.join("backup.db");
-        // A junk file at the destination is replaced instead of failing
-        // (`VACUUM INTO` refuses to overwrite on its own).
-        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-        std::fs::write(&dst, "junk").unwrap();
-        st.backup_to(&dst).await.unwrap();
-        let copy = Storage::open(&dst).await.unwrap();
-        assert!(!copy.chat_settings(7).await.unwrap().enabled);
-        assert_eq!(
-            copy.user_top(7, 5).await.unwrap(),
-            vec![("Тест".to_string(), 1)]
-        );
     }
 
     #[tokio::test]

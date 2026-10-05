@@ -140,38 +140,7 @@ async fn run(cfg: Config) -> Result<()> {
 
     let state = AppState::new(cfg.clone(), api, bot_username, engine, storage, metrics);
 
-    if cfg.backup_interval_secs != 0 {
-        let backup_storage = state.storage.clone();
-        let backup_path = cfg.backup_path.clone();
-        let backup_interval = cfg.backup_interval_secs;
-        tokio::spawn(async move {
-            backup_loop(backup_storage, backup_path, backup_interval).await;
-        });
-    }
-
     bot::run(state).await
-}
-
-/// Periodic online backup of the database file. The first backup runs
-/// immediately, which also fails fast on an unwritable backup path.
-async fn backup_loop(storage: Storage, path: std::path::PathBuf, interval_secs: u64) {
-    use tokio::time::Duration;
-    info!(path = %path.display(), every_s = interval_secs, "backup loop started");
-    let mut tick = tokio::time::interval(Duration::from_secs(interval_secs.max(1)));
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {
-                match storage.backup_to(&path).await {
-                    Ok(()) => info!(path = %path.display(), "database backup written"),
-                    Err(e) => error!(error = %e, "database backup failed"),
-                }
-            }
-            _ = bot::shutdown_signal() => {
-                info!("backup loop stopped");
-                return;
-            }
-        }
-    }
 }
 
 fn init_tracing(level: &str, json: bool, log_file: Option<&std::path::Path>) -> anyhow::Result<()> {
