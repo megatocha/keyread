@@ -21,6 +21,10 @@ pub struct Config {
     pub threshold_nats: f64,
     /// Port for the health/metrics HTTP server; 0 disables the server.
     pub health_port: u16,
+    /// Telegram user ids allowed to read the log tail (`ADMIN_IDS`,
+    /// comma-separated). Empty = nobody (group chat admins can still use
+    /// `/logs` scoped to their own chat).
+    pub admin_ids: Vec<u64>,
 }
 
 impl Config {
@@ -83,6 +87,22 @@ impl Config {
             .parse()
             .context("HEALTH_PORT must be a port number")?;
 
+        let mut admin_ids: Vec<u64> = Vec::new();
+        if let Some(raw) = get("ADMIN_IDS") {
+            for part in raw.split(',') {
+                let part = part.trim();
+                if part.is_empty() {
+                    continue;
+                }
+                admin_ids.push(
+                    part.parse()
+                        .with_context(|| format!("invalid user id {part:?} in ADMIN_IDS"))?,
+                );
+            }
+            admin_ids.sort();
+            admin_ids.dedup();
+        }
+
         Ok(Self {
             bot_token,
             db_path,
@@ -90,6 +110,7 @@ impl Config {
             reply_template,
             threshold_nats,
             health_port,
+            admin_ids,
         })
     }
 }
@@ -142,5 +163,14 @@ mod tests {
         let cfg =
             Config::parse(vars(&[("BOT_TOKEN", "t"), ("ENABLED_LANGS", "ru, uk, ru")])).unwrap();
         assert_eq!(cfg.enabled_langs, vec![Lang::Ru, Lang::Uk]);
+    }
+
+    #[test]
+    fn parses_admin_ids() {
+        let cfg = Config::parse(vars(&[("BOT_TOKEN", "t")])).unwrap();
+        assert!(cfg.admin_ids.is_empty());
+        let cfg = Config::parse(vars(&[("BOT_TOKEN", "t"), ("ADMIN_IDS", "7, 42,7")])).unwrap();
+        assert_eq!(cfg.admin_ids, vec![7, 42]);
+        assert!(Config::parse(vars(&[("BOT_TOKEN", "t"), ("ADMIN_IDS", "nope")])).is_err());
     }
 }
