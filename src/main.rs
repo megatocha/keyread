@@ -30,7 +30,13 @@ fn main() -> ExitCode {
     let log_json = std::env::var("LOG_FORMAT")
         .map(|f| f.eq_ignore_ascii_case("json"))
         .unwrap_or(false);
-    if let Err(e) = init_tracing(&log_level, log_json) {
+    // Read straight from the environment like LOG_LEVEL above: logging
+    // must start before Config can be parsed.
+    let log_file: Option<std::path::PathBuf> = std::env::var("LOG_FILE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    if let Err(e) = init_tracing(&log_level, log_json, log_file.as_deref()) {
         eprintln!("logging init failed: {e:#}");
         return ExitCode::FAILURE;
     }
@@ -168,27 +174,92 @@ async fn backup_loop(storage: Storage, path: std::path::PathBuf, interval_secs: 
     }
 }
 
-fn init_tracing(level: &str, json: bool) -> anyhow::Result<()> {
+fn init_tracing(level: &str, json: bool, log_file: Option<&std::path::Path>) -> anyhow::Result<()> {
+    use tracing_subscriber::layer::Layer as _;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
     // An explicitly set RUST_LOG parses strictly: a typo must fail the
     // start instead of silently falling back to the default level.
     let explicit = std::env::var("RUST_LOG").ok();
-    let filter = resolve_filter(explicit, level)?;
+    let filter = resolve_filter(explicit.clone(), level)?;
+
+    // Optional rolling file log on the persistent volume: unlike stdout
+    // captured per container, it survives restarts and redeploys.
+    // Optional rolling file log on the persistent volume: unlike stdout
+    // captured per container, it survives restarts and redeploys. Boxed
+    // first (see composition below): a boxed layer only composes directly
+    // on the registry, and it carries its own copy of the filter.
+    let file_layer: Option<
+        Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync + 'static>,
+    > = match log_file {
+        None => None,
+        Some(path) => {
+            let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+            let prefix = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            match (dir, prefix) {
+                (Some(dir), Some(prefix)) => {
+                    prune_old_logs(dir, &prefix, 7);
+                    let appender = tracing_appender::rolling::RollingFileAppender::new(
+                        tracing_appender::rolling::Rotation::DAILY,
+                        dir,
+                        prefix,
+                    );
+                    let file_filter = resolve_filter(explicit.clone(), level)?;
+                    if json {
+                        Some(Box::new(
+                            tracing_subscriber::fmt::layer()
+                                .json()
+                                .with_writer(appender)
+                                .with_ansi(false)
+                                .with_filter(file_filter),
+                        ))
+                    } else {
+                        Some(Box::new(
+                            tracing_subscriber::fmt::layer()
+                                .with_writer(appender)
+                                .with_ansi(false)
+                                .with_filter(file_filter),
+                        ))
+                    }
+                }
+                _ => None,
+            }
+        }
+    };
 
     if json {
         tracing_subscriber::registry()
+            .with(file_layer)
             .with(filter)
             .with(tracing_subscriber::fmt::layer().json())
             .init();
     } else {
         tracing_subscriber::registry()
+            .with(file_layer)
             .with(filter)
             .with(tracing_subscriber::fmt::layer())
             .init();
     }
     Ok(())
+}
+
+/// Delete rolled log files beyond the newest `keep`. Best-effort: logging
+/// must never fail the start.
+fn prune_old_logs(dir: &std::path::Path, prefix: &str, keep: usize) {
+    let mut names: Vec<String> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(prefix))
+            .collect(),
+        Err(_) => return,
+    };
+    names.sort();
+    let drop = names.len().saturating_sub(keep);
+    for stale in names.into_iter().take(drop) {
+        let _ = std::fs::remove_file(dir.join(&stale));
+    }
 }
 
 fn resolve_filter(
@@ -215,5 +286,36 @@ mod tests {
         // Present: parsed strictly, typos fail the start.
         assert!(resolve_filter(Some("info".to_string()), "debug").is_ok());
         assert!(resolve_filter(Some("[[[".to_string()), "info").is_err());
+    }
+
+    #[test]
+    fn prune_old_logs_keeps_newest() {
+        let dir = std::env::temp_dir().join(format!(
+            "keyread-logs-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for day in ["20", "21", "22", "23"] {
+            std::fs::write(dir.join(format!("keyread.log.2026-10-{day}")), "x").unwrap();
+        }
+        std::fs::write(dir.join("other.log"), "x").unwrap();
+        prune_old_logs(&dir, "keyread.log", 2);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "keyread.log.2026-10-22".to_string(),
+                "keyread.log.2026-10-23".to_string(),
+                "other.log".to_string(),
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

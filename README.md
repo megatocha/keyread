@@ -111,6 +111,7 @@ cargo run --release
 | `HEALTH_PORT`          | `8080`            | порт health/metrics (0 — выключить)         |
 | `LOG_LEVEL`            | `info`            | уровень логов (tracing)                     |
 | `LOG_FORMAT`           | `text`            | `text` или `json`                           |
+| `LOG_FILE`             | —               | Rolling daily file log (`<path>.YYYY-MM-DD`, keep 7); empty = stdout only |
 | `BACKUP_PATH`            | (рядом с базой)   | Файл онлайн-бэкапа базы                     |
 | `BACKUP_INTERVAL_SECS`  | `86400`           | Пауза между бэкапами, секунды (0 — выкл)    |
 
