@@ -98,9 +98,11 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
         Command::Logs => {
             let text = handle_logs(state, msg).await;
             // Sensitive content: visible only to the invoker in groups.
+            // The body is HTML (`<pre>`), so both paths must parse it as
+            // such — the shared plain-text sender below would show tags.
             if is_group(&msg.chat) {
                 if let Some(user) = msg.from.as_deref() {
-                    if post_ephemeral(state, msg.chat.id, user.id, &text, None)
+                    if post_ephemeral(state, msg.chat.id, user.id, &text, None, Some(ParseMode::Html))
                         .await
                         .is_ok()
                     {
@@ -108,7 +110,17 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
                     }
                 }
             }
-            Ok(text)
+            let params = SendMessageParams::builder()
+                .chat_id(chat_id)
+                .text(text)
+                .parse_mode(ParseMode::Html)
+                .build();
+            if let Err(e) = send_with_retry("logs answer", || state.api.send_message(&params)).await
+            {
+                warn!(error = %e, "failed to send logs answer");
+                state.metrics.note_send_error();
+            }
+            return;
         }
     };
     let text = match answer {
@@ -228,12 +240,63 @@ async fn handle_logs(state: &AppState, msg: &Message) -> String {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut body = format!("📄 {name}\n{}", tail.join("\n"));
+    logs_html(&name, &tail)
+}
+
+/// Render the `/logs` answer: file name plus tail lines inside a monospace
+/// block, truncated to the reply budget. Content is HTML-escaped so the
+/// `<pre>` wrapper always parses. Leading RFC3339 timestamps are shortened
+/// to `HH:MM:SS` — the file already covers a single day (see its name).
+fn logs_html(file_name: &str, tail: &[&str]) -> String {
+    let lines: Vec<String> = tail.iter().map(|l| short_log_time(l)).collect();
+    let mut body = format!("📄 {file_name}\n{}", lines.join("\n"));
     if body.chars().count() > MAX_REPLY_CHARS {
         let truncated: String = body.chars().take(MAX_REPLY_CHARS - 1).collect();
         body = format!("{truncated}…");
     }
     format!("<pre>{}</pre>", escape_html(&body))
+}
+
+/// Shorten a leading RFC3339 timestamp (`2026-10-05T21:12:38.735602Z`) to
+/// just `HH:MM:SS`. Anything else passes through untouched.
+fn short_log_time(line: &str) -> String {
+    let mut parts = line.splitn(2, ' ');
+    let (first, rest) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    match parse_rfc3339_hms(first) {
+        Some(hms) if rest.is_empty() => hms,
+        Some(hms) => format!("{hms} {rest}"),
+        None => line.to_string(),
+    }
+}
+
+/// Extract `HH:MM:SS` from `YYYY-MM-DDTHH:MM:SS[.frac][Z|±hh:mm]`.
+/// Shape-checked only (digits and separators in the right places) — this is
+/// display-only, so no calendar validation.
+fn parse_rfc3339_hms(s: &str) -> Option<String> {
+    let (date, time) = s.split_once('T')?;
+    let d = date.as_bytes();
+    if d.len() != 10 || d[4] != b'-' || d[7] != b'-' {
+        return None;
+    }
+    if !d[..4].iter().chain(&d[5..7]).chain(&d[8..10]).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if time.len() < 8 {
+        return None;
+    }
+    let hms = &time[..8];
+    let b = hms.as_bytes();
+    if b[2] != b':' || b[5] != b':' {
+        return None;
+    }
+    if !b[..2].iter().chain(&b[3..5]).chain(&b[6..8]).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (hh, mm, ss): (u32, u32, u32) = (hms[..2].parse().ok()?, hms[3..5].parse().ok()?, hms[6..8].parse().ok()?);
+    if hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    Some(hms.to_string())
 }
 
 /// Handler of the manual `/l <text>` command: run the same hypothesis
@@ -790,19 +853,22 @@ async fn send_ephemeral(
             inline_keyboard: vec![vec![button]],
             force_reply: None,
         })),
+        None,
     )
     .await
 }
 
 /// Post an ephemeral group message (visible only to `user_id`), with an
-/// optional keyboard. The mute button and friends go through here; the
-/// newcomer greeting passes no keyboard at all.
+/// optional keyboard and an optional parse mode (HTML for `/logs`, plain
+/// for the mute notices and greetings). The mute button and friends go
+/// through here; the newcomer greeting passes no keyboard at all.
 async fn post_ephemeral(
     state: &AppState,
     chat_id: i64,
     user_id: u64,
     text: &str,
     reply_markup: Option<ReplyMarkup>,
+    parse_mode: Option<ParseMode>,
 ) -> Result<Option<i32>, frankenstein::Error> {
     let mut params = SendMessageParams::builder()
         .chat_id(chat_id)
@@ -816,6 +882,7 @@ async fn post_ephemeral(
     if let Some(reply_markup) = reply_markup {
         params.reply_markup = Some(reply_markup);
     }
+    params.parse_mode = parse_mode;
     match send_with_retry("ephemeral message", || state.api.send_message(&params)).await {
         Ok(resp) => Ok(resp.result.ephemeral_message_id),
         Err(e) => {
@@ -860,7 +927,7 @@ async fn welcome_joiners(state: &AppState, chat_id: i64, is_group: bool, joiners
     }
     let text = welcome_text(settings.replace_messages && is_group);
     for user in humans {
-        if let Err(e) = post_ephemeral(state, chat_id, user.id, &text, None).await {
+        if let Err(e) = post_ephemeral(state, chat_id, user.id, &text, None, None).await {
             warn!(error = %e, chat = chat_id, user = user.id, "failed to send welcome");
         }
     }
@@ -1010,6 +1077,33 @@ mod tests {
     fn escape_html_escapes_specials() {
         assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
         assert_eq!(escape_html("привет"), "привет");
+    }
+
+    #[test]
+    fn short_log_time_keeps_only_clock() {
+        assert_eq!(
+            short_log_time("2026-10-05T21:12:38.735602Z  INFO keyread: starting"),
+            "21:12:38  INFO keyread: starting"
+        );
+        // No fractional part, date-only time and garbage pass through sanely.
+        assert_eq!(short_log_time("2026-10-05T21:12:38Z  x"), "21:12:38  x");
+        assert_eq!(
+            short_log_time("2026-10-05T21:12:38+02:00  x"),
+            "21:12:38  x"
+        );
+        assert_eq!(short_log_time("2026-10-05T21:12:38.1Z"), "21:12:38");
+        assert_eq!(short_log_time("not a timestamp"), "not a timestamp");
+        assert_eq!(short_log_time("2026-13-05T99:99:99Z  x"), "2026-13-05T99:99:99Z  x");
+        assert_eq!(short_log_time(""), "");
+    }
+
+    #[test]
+    fn logs_html_wraps_escaped_short_lines_in_pre() {
+        let html = logs_html("keyread.log.2026-10-05", &["2026-10-05T21:12:38Z  a<b"]);
+        assert!(html.starts_with("<pre>"), "{html}");
+        assert!(html.ends_with("</pre>"), "{html}");
+        assert!(html.contains("21:12:38  a&lt;b"), "{html}");
+        assert!(!html.contains("2026-10-05T"), "{html}");
     }
 
     fn chat_with(langs: Option<Vec<Lang>>, blocked: Vec<Lang>) -> ChatSettings {
