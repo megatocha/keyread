@@ -356,7 +356,7 @@ fn replacement_html(replace: bool) -> String {
          раскладкой и отправляет перевод с именем автора — в чате остаётся \
          только перевод. Ответы и медиа сохраняются.</p>",
     );
-    html.push_str("<p>Для работы нужны <i>права администратора на удаления сообщений</i>.</p>");
+    html.push_str("<p>Для работы нужны <i>права администратора на удаление сообщений</i>.</p>");
     let (label, style) = if replace {
         ("Выключить", Some("danger"))
     } else {
@@ -392,27 +392,13 @@ fn stats_html(
         );
     } else {
         let max = stats.iter().map(|(_, c)| *c).max().unwrap_or(0);
-        html.push_str("<table compact><caption>По направлениям</caption>");
-        for (pair, count) in stats {
-            html.push_str(&format!(
-                "<tr><td><b>{}</b></td><td>{count}</td><td>{}</td></tr>",
-                escape_html(pair),
-                escape_html(&bar(*count, max)),
-            ));
-        }
-        html.push_str("</table>");
+        html.push_str("<p><b>По направлениям</b></p>");
+        html.push_str(&format!("<pre>{}</pre>", stat_lines(stats, max)));
     }
     if !top.is_empty() {
         let max = top.iter().map(|(_, c)| *c).max().unwrap_or(0);
-        html.push_str("<table compact><caption>Чаще всех путают</caption>");
-        for (name, count) in top {
-            html.push_str(&format!(
-                "<tr><td><b>{}</b></td><td>{count}</td><td>{}</td></tr>",
-                escape_html(name),
-                escape_html(&bar(*count, max)),
-            ));
-        }
-        html.push_str("</table>");
+        html.push_str("<p><b>Чаще всех путают</b></p>");
+        html.push_str(&format!("<pre>{}</pre>", stat_lines(top, max)));
     }
     html.push_str(&button_row(
         &callback_button("◄  Назад", "s:menu", Some("link")),
@@ -421,13 +407,59 @@ fn stats_html(
     html
 }
 
-/// A tiny inline bar for the stats view, scaled to the largest count.
+/// Fixed bar width in cells: every bar occupies exactly this many columns,
+/// so short bars never leave a ragged empty tail inside a stretched table
+/// column (the "strange spaces" on phones). Fractional fullness uses the
+/// Unicode eighths (`▏`..`▉` + `█`); inside `<pre>` (monospace) they line up
+/// on iOS/Android/Desktop alike. Outside monospace they can wobble by a
+/// pixel, which is why the stats below render in `<pre>`, not `<table>`.
+const STAT_BAR_WIDTH: usize = 10;
+
+/// Parts for a fractional cell, index = remainder 1..=7.
+const BAR_PARTS: [&str; 7] = ["▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+
+/// A fixed-width inline bar for the stats view, scaled to the largest count.
+/// Always exactly `STAT_BAR_WIDTH` chars: full blocks, at most one partial
+/// block, then spaces. Zero/unknown input yields a blank bar (keeps rows
+/// aligned instead of collapsing the column).
 fn bar(count: i64, max: i64) -> String {
     if max <= 0 || count <= 0 {
-        return String::new();
+        return " ".repeat(STAT_BAR_WIDTH);
     }
-    let width = ((count as f64 / max as f64) * 10.0).ceil().max(1.0) as usize;
-    "█".repeat(width.min(10))
+    let total_sub = STAT_BAR_WIDTH * 8;
+    let units = ((count as f64 / max as f64) * total_sub as f64).round() as usize;
+    let units = units.clamp(1, total_sub);
+    let full = units / 8;
+    let rest = units % 8;
+    let mut s = "█".repeat(full);
+    if rest > 0 {
+        s.push_str(BAR_PARTS[rest - 1]);
+    }
+    while s.chars().count() < STAT_BAR_WIDTH {
+        s.push(' ');
+    }
+    s
+}
+
+/// One monospace stats section: `label count bar` per line. Counts are
+/// right-aligned to the widest count so bars start in one column.
+fn stat_lines(rows: &[(String, i64)], max: i64) -> String {
+    let count_w = rows
+        .iter()
+        .map(|(_, c)| c.to_string().len())
+        .max()
+        .unwrap_or(1);
+    rows.iter()
+        .map(|(label, count)| {
+            format!(
+                "{} {:>count_w$} {}",
+                escape_html(label),
+                count,
+                bar(*count, max)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn langs_html(menu: &MenuData, enabled: &[Lang]) -> String {
@@ -1265,11 +1297,14 @@ mod tests {
     }
 
     #[test]
-    fn stats_html_renders_compact_table_and_back_button() {
+    fn stats_html_renders_monospace_bars_and_back_button() {
         let stats = vec![("en->ru".to_string(), 3), ("ru->en".to_string(), 1)];
         let top = vec![("Анна".to_string(), 5), ("Борис<script>".to_string(), 2)];
         let html = stats_html(&stats, 4, Some("2026-09-30 10:00:00"), &top);
-        assert!(html.contains("<table compact>"));
+        // No table columns anymore: monospace <pre> keeps bars aligned on
+        // phones instead of stretching a column with empty tails.
+        assert!(!html.contains("<table"), "table gaps left: {html}");
+        assert!(html.contains("<pre>"), "monospace block missing: {html}");
         assert!(html.contains("en-&gt;ru"), "pair not escaped: {html}");
         assert!(html.contains("Анна"), "leaderboard missing: {html}");
         assert!(
@@ -1284,6 +1319,29 @@ mod tests {
             !empty.contains("Чаще всех"),
             "no empty leaderboard: {empty}"
         );
+    }
+
+    #[test]
+    fn bar_is_fixed_width_with_partial_blocks() {
+        // Full bar: exactly 10 full blocks, no partials, no padding.
+        assert_eq!(bar(7, 7), "█".repeat(10));
+        // Every bar is exactly 10 cells, so rows never wobble.
+        for (count, max) in [(1, 7), (3, 7), (6, 7), (0, 7), (5, 0)] {
+            assert_eq!(
+                bar(count, max).chars().count(),
+                STAT_BAR_WIDTH,
+                "count={count} max={max}"
+            );
+        }
+        // Fractional fullness uses a partial block, not rounding to full.
+        let partial = bar(1, 8);
+        assert!(partial.starts_with('█'), "min one full: {partial}");
+        assert!(
+            BAR_PARTS.iter().any(|p| partial.contains(p)),
+            "partial block missing: {partial}"
+        );
+        // Zero input is blank but keeps the width (column stays aligned).
+        assert_eq!(bar(0, 7), " ".repeat(STAT_BAR_WIDTH));
     }
 
     #[test]
