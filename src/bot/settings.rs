@@ -17,7 +17,7 @@ use tracing::warn;
 
 use crate::layouts::Lang;
 use crate::state::AppState;
-use crate::storage::{ChatSettings, UserSettings};
+use crate::storage::{ChatSettings, RecentCorrection, UserSettings};
 
 use super::send_with_retry;
 
@@ -128,6 +128,16 @@ fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+/// Short preview for the journal rows: first 60 chars plus an ellipsis.
+fn snippet60(s: &str) -> String {
+    if s.chars().count() <= 60 {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(60).collect();
+    t.push('…');
+    t
 }
 
 fn is_group_chat(chat: &Chat) -> bool {
@@ -374,12 +384,14 @@ fn replacement_html(replace: bool) -> String {
 }
 
 /// The per-chat correction statistics view as rich HTML: totals, a compact
-/// per-layout-pair table and a top-authors leaderboard, each with bars.
+/// per-layout-pair table, a top-authors leaderboard and the journal of the
+/// last corrections (who, when, what) for debugging odd pairs.
 fn stats_html(
     stats: &[(String, i64)],
     total: i64,
     last_correction_at: Option<&str>,
     top: &[(String, i64)],
+    recent: &[RecentCorrection],
 ) -> String {
     let mut html = String::from("<h3>📊 Статистика</h3>");
     html.push_str(&format!("<p>Подсказок всего: <b>{total}</b></p>"));
@@ -418,6 +430,19 @@ fn stats_html(
         &callback_button("◄  Назад", "s:menu", Some("link")),
         "left",
     ));
+    if !recent.is_empty() {
+        html.push_str("<p><b>Последние:</b></p>");
+        for entry in recent {
+            html.push_str(&format!(
+                "<p><b>{}</b> {} · <b>{}</b> «{}» → «{}»</p>",
+                escape_html(&entry.name),
+                last_seen(&entry.created_at),
+                escape_html(&entry.pair),
+                escape_html(&snippet60(&entry.original)),
+                escape_html(&snippet60(&entry.translation)),
+            ));
+        }
+    }
     html
 }
 
@@ -754,11 +779,12 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
             }
         }
         MenuAction::Stats => {
-            // The three reads are independent: fire them concurrently.
-            let (stats, top, chat) = tokio::join!(
+            // The reads are independent: fire them concurrently.
+            let (stats, top, chat, recent) = tokio::join!(
                 state.storage.pair_stats(chat_id),
                 state.storage.user_top(chat_id, 5),
-                state.storage.chat_settings(chat_id)
+                state.storage.chat_settings(chat_id),
+                state.storage.recent_corrections(chat_id, 5)
             );
             let chat = chat.unwrap_or_default();
             let html = stats_html(
@@ -766,6 +792,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
                 chat.corrections,
                 chat.last_correction_at.as_deref(),
                 &top.unwrap_or_default(),
+                &recent.unwrap_or_default(),
             );
             refresh(state, chat_id, menu_message_id, html).await;
             ack(state, q).await;
@@ -1268,7 +1295,7 @@ mod tests {
     fn stats_html_renders_compact_table_and_back_button() {
         let stats = vec![("en->ru".to_string(), 3), ("ru->en".to_string(), 1)];
         let top = vec![("Анна".to_string(), 5), ("Борис<script>".to_string(), 2)];
-        let html = stats_html(&stats, 4, Some("2026-09-30 10:00:00"), &top);
+        let html = stats_html(&stats, 4, Some("2026-09-30 10:00:00"), &top, &[]);
         assert!(html.contains("<table compact>"));
         assert!(html.contains("en-&gt;ru"), "pair not escaped: {html}");
         assert!(html.contains("Анна"), "leaderboard missing: {html}");
@@ -1278,17 +1305,43 @@ mod tests {
         );
         assert!(html.contains("data=\"s:menu\""));
         assert!(!html.contains("data=\"s:close\""), "no close in submenu");
-        let empty = stats_html(&[], 0, None, &[]);
+        let empty = stats_html(&[], 0, None, &[], &[]);
         assert!(empty.contains("Статистика пока отсутствует"));
         assert!(
             !empty.contains("Чаще всех"),
             "no empty leaderboard: {empty}"
         );
+        assert!(!empty.contains("Последние:"), "no empty journal: {empty}");
+    }
+
+    #[test]
+    fn stats_journal_shows_who_when_what() {
+        let entry = RecentCorrection {
+            name: "Анна<script>".to_string(),
+            pair: "en->ru".to_string(),
+            original: "z pfvtnbk".to_string(),
+            translation: "я заметил".to_string(),
+            created_at: "2026-09-30 10:00:00".to_string(),
+        };
+        let html = stats_html(&[], 1, None, &[], &[entry]);
+        assert!(html.contains("Последние:"), "{html}");
+        assert!(html.contains("Анна&lt;script&gt;"), "{html}");
+        assert!(html.contains("en-&gt;ru"), "{html}");
+        assert!(html.contains("«z pfvtnbk» → «я заметил»"), "{html}");
+        assert!(html.contains("<tg-time"), "{html}");
+    }
+
+    #[test]
+    fn snippet60_truncates() {
+        assert_eq!(snippet60("abc"), "abc");
+        assert_eq!(snippet60(&"x".repeat(60)), "x".repeat(60));
+        let long = snippet60(&"y".repeat(100));
+        assert_eq!(long, format!("{}…", "y".repeat(60)));
     }
 
     #[test]
     fn last_seen_uses_relative_tg_time() {
-        let html = stats_html(&[], 1, Some("2026-09-30 10:00:00"), &[]);
+        let html = stats_html(&[], 1, Some("2026-09-30 10:00:00"), &[], &[]);
         let ts = parse_sqlite_utc("2026-09-30 10:00:00").unwrap();
         assert!(
             html.contains(&format!("<tg-time unix=\"{ts}\" format=\"r\">")),
@@ -1296,7 +1349,7 @@ mod tests {
         );
         assert!(!html.contains(" UTC</b>"), "raw timestamp leaked: {html}");
         // Unparseable input keeps the old raw display.
-        let broken = stats_html(&[], 1, Some("not-a-date"), &[]);
+        let broken = stats_html(&[], 1, Some("not-a-date"), &[], &[]);
         assert!(!broken.contains("<tg-time"), "{broken}");
         assert!(broken.contains("not-a-date"), "{broken}");
     }

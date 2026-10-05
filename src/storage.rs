@@ -79,6 +79,16 @@ fn parse_lang_csv(raw: Option<String>) -> anyhow::Result<Vec<Lang>> {
     }
 }
 
+/// One journaled correction for the per-chat debug view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentCorrection {
+    pub name: String,
+    pub pair: String,
+    pub original: String,
+    pub translation: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Storage {
     pool: SqlitePool,
@@ -388,6 +398,85 @@ impl Storage {
     pub async fn ping(&self) -> bool {
         sqlx::query("SELECT 1").execute(&self.pool).await.is_ok()
     }
+
+    /// Journal one correction for the per-chat debug view, keeping the
+    /// newest rows per chat. Texts are capped: this is a debugging aid,
+    /// not an archive.
+    pub async fn log_correction(
+        &self,
+        chat_id: i64,
+        user_id: u64,
+        name: &str,
+        pair: &str,
+        original: &str,
+        translation: &str,
+    ) -> anyhow::Result<()> {
+        const MAX_CHARS: usize = 200;
+        const KEEP_PER_CHAT: i64 = 30;
+        fn short(s: &str) -> String {
+            let mut t: String = s.chars().take(MAX_CHARS).collect();
+            if t.len() < s.len() {
+                t.push('…');
+            }
+            t
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO correction_log
+             (chat_id, user_id, name, pair, original, translation, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, datetime('now'))",
+        )
+        .bind(chat_id)
+        .bind(user_id as i64)
+        .bind(name)
+        .bind(pair)
+        .bind(short(original))
+        .bind(short(translation))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM correction_log WHERE chat_id = ? AND id NOT IN (
+               SELECT id FROM correction_log WHERE chat_id = ?
+               ORDER BY id DESC LIMIT ?
+             )",
+        )
+        .bind(chat_id)
+        .bind(chat_id)
+        .bind(KEEP_PER_CHAT)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Newest journal rows of a chat, most recent first.
+    pub async fn recent_corrections(
+        &self,
+        chat_id: i64,
+        limit: i64,
+    ) -> anyhow::Result<Vec<RecentCorrection>> {
+        let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT name, pair, original, translation, created_at
+             FROM correction_log WHERE chat_id = ?
+             ORDER BY id DESC LIMIT ?",
+        )
+        .bind(chat_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(name, pair, original, translation, created_at)| RecentCorrection {
+                    name,
+                    pair,
+                    original,
+                    translation,
+                    created_at,
+                },
+            )
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -550,6 +639,27 @@ mod tests {
             copy.user_top(7, 5).await.unwrap(),
             vec![("Тест".to_string(), 1)]
         );
+    }
+
+    #[tokio::test]
+    async fn journal_keeps_newest_per_chat() {
+        let st = tmp_storage().await;
+        let id = 42;
+        assert_eq!(st.recent_corrections(id, 5).await.unwrap(), vec![]);
+        for i in 0..35 {
+            st.log_correction(id, 7, "Анна", "en->ru", &format!("text{i}"), "текст")
+                .await
+                .unwrap();
+        }
+        // Bounded at 30 rows, newest first.
+        let rows = st.recent_corrections(id, 100).await.unwrap();
+        assert_eq!(rows.len(), 30);
+        assert_eq!(rows[0].original, "text34");
+        assert_eq!(rows[29].original, "text5");
+        assert_eq!(rows[0].pair, "en->ru");
+        assert!(rows[0].created_at.len() >= 19);
+        // Other chats are unaffected.
+        assert_eq!(st.recent_corrections(id + 1, 5).await.unwrap(), vec![]);
     }
 
     #[tokio::test]

@@ -173,7 +173,7 @@ async fn handle_forced(
     match state.engine.analyze_forced(args, Some(&targets)) {
         Some(correction) => {
             let pair = format!("{}->{}", correction.active, correction.lang);
-            record(state, chat_id, &pair, author).await;
+            record(state, chat_id, &pair, author, args, &correction.text).await;
             render_reply(&state.cfg.reply_template, &correction.text)
         }
         None => "🤔 Не смог подобрать раскладку: текст уже выглядит осмысленным.".into(),
@@ -255,7 +255,10 @@ pub async fn message(state: &AppState, msg: &Message) {
     };
     info!(
         chat = msg.chat.id,
+        user = from.id,
         pair = %format!("{}->{}", correction.active, correction.lang),
+        original = %snippet(&text, 200),
+        translation = %snippet(&correction.text, 200),
         "layout slip detected"
     );
 
@@ -283,13 +286,29 @@ pub async fn message(state: &AppState, msg: &Message) {
             replace_text(state, msg, from, &reply).await
         };
         if replaced {
-            record(state, msg.chat.id, &pair, Some((from.id, full_name(from)))).await;
+            record(
+                state,
+                msg.chat.id,
+                &pair,
+                Some((from.id, full_name(from))),
+                &text,
+                &correction.text,
+            )
+            .await;
             return;
         }
     }
 
     send_correction(state, msg.chat.id, &reply).await;
-    record(state, msg.chat.id, &pair, Some((from.id, full_name(from)))).await;
+    record(
+        state,
+        msg.chat.id,
+        &pair,
+        Some((from.id, full_name(from))),
+        &text,
+        &correction.text,
+    )
+    .await;
 }
 
 fn is_group(chat: &Chat) -> bool {
@@ -320,7 +339,14 @@ fn effective_targets(chat: &ChatSettings, user: &UserSettings, defaults: &[Lang]
         .collect()
 }
 
-async fn record(state: &AppState, chat_id: i64, pair: &str, author: Option<(u64, String)>) {
+async fn record(
+    state: &AppState,
+    chat_id: i64,
+    pair: &str,
+    author: Option<(u64, String)>,
+    original: &str,
+    translation: &str,
+) {
     state
         .metrics
         .corrections_sent
@@ -333,7 +359,24 @@ async fn record(state: &AppState, chat_id: i64, pair: &str, author: Option<(u64,
         if let Err(e) = state.storage.bump_user(chat_id, user_id, &name).await {
             warn!(error = %e, "bump_user failed");
         }
+        if let Err(e) = state
+            .storage
+            .log_correction(chat_id, user_id, &name, pair, original, translation)
+            .await
+        {
+            warn!(error = %e, "log_correction failed");
+        }
     }
+}
+
+/// Short preview for logs: first `max` chars plus an ellipsis.
+fn snippet(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max).collect();
+    t.push('…');
+    t
 }
 
 /// Plain silent correction: no preview, no notification.
