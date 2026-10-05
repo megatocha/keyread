@@ -277,7 +277,7 @@ async fn handle_forced(
     match state.engine.analyze_forced(args, Some(&targets)) {
         Some(correction) => {
             let pair = format!("{}->{}", correction.active, correction.lang);
-            record(state, chat_id, &pair, author, args, &correction.text).await;
+            record(state, chat_id, &pair, author).await;
             render_reply(&state.cfg.reply_template, &correction.text)
         }
         None => "🤔 Не смог подобрать раскладку: текст уже выглядит осмысленным.".into(),
@@ -390,29 +390,13 @@ pub async fn message(state: &AppState, msg: &Message) {
             replace_text(state, msg, from, &reply).await
         };
         if replaced {
-            record(
-                state,
-                msg.chat.id,
-                &pair,
-                Some((from.id, full_name(from))),
-                &text,
-                &correction.text,
-            )
-            .await;
+            record(state, msg.chat.id, &pair, Some((from.id, full_name(from)))).await;
             return;
         }
     }
 
     send_correction(state, msg.chat.id, &reply).await;
-    record(
-        state,
-        msg.chat.id,
-        &pair,
-        Some((from.id, full_name(from))),
-        &text,
-        &correction.text,
-    )
-    .await;
+    record(state, msg.chat.id, &pair, Some((from.id, full_name(from)))).await;
 }
 
 fn is_group(chat: &Chat) -> bool {
@@ -443,14 +427,7 @@ fn effective_targets(chat: &ChatSettings, user: &UserSettings, defaults: &[Lang]
         .collect()
 }
 
-async fn record(
-    state: &AppState,
-    chat_id: i64,
-    pair: &str,
-    author: Option<(u64, String)>,
-    original: &str,
-    translation: &str,
-) {
+async fn record(state: &AppState, chat_id: i64, pair: &str, author: Option<(u64, String)>) {
     state
         .metrics
         .corrections_sent
@@ -462,13 +439,6 @@ async fn record(
     if let Some((user_id, name)) = author {
         if let Err(e) = state.storage.bump_user(chat_id, user_id, &name).await {
             warn!(error = %e, "bump_user failed");
-        }
-        if let Err(e) = state
-            .storage
-            .log_correction(chat_id, user_id, &name, pair, original, translation)
-            .await
-        {
-            warn!(error = %e, "log_correction failed");
         }
     }
 }
