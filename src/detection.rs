@@ -258,10 +258,16 @@ impl Engine {
                 //    word of the target language while the original was real
                 //    nowhere — real-word evidence outweighs the continuous
                 //    scores, so no threshold on Δ here.
+                //
+                // Both require no net destruction of real words: a single
+                // medium dictionary hit (e.g. a Ukrainian cognate inside
+                // correct Russian text) must not outweigh a dozen words
+                // the relayout turns into gibberish.
+                let real_gain = ev.real_hits as i64 - src_real as i64;
                 let confident = ev.delta > self.cfg.threshold_nats
                     && (ev.dict_hits >= self.cfg.min_dict_hits
-                        || ev.best_hit_len >= self.cfg.single_hit_min_len);
-                let real_gain = ev.real_hits as i64 - src_real as i64;
+                        || ev.best_hit_len >= self.cfg.single_hit_min_len)
+                    && real_gain >= 0;
                 let categorical = ev.all_real && real_gain >= 1;
                 if !confident && !categorical {
                     continue;
@@ -679,6 +685,20 @@ mod tests {
 
     fn forced(text: &str) -> Option<String> {
         engine().analyze_forced(text, None).map(|c| c.text)
+    }
+
+    #[test]
+    fn ukrainian_cognates_in_russian_text_are_not_corrected() {
+        // Real-world false fire: correct Russian text where one word
+        // ("карты") is also a real Ukrainian word ("карті") must not be
+        // "translated", even though the single hit passes the length gate.
+        assert_eq!(
+            detect(
+                "Всю клиентскую базу АТБ продали российским скамерам а $15.000.\n\n\
+                 У кого есть банковские карты АТБ — выводите деньги и закрывай карту!! Срочно!!!"
+            ),
+            None
+        );
     }
 
     #[test]
