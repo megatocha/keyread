@@ -46,6 +46,7 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
         Command::On => "on",
         Command::Off => "off",
         Command::L(_) => "l",
+        Command::Logs => "logs",
     };
     state.metrics.note_command(cmd_name);
     let chat_id = msg.chat.id;
@@ -94,6 +95,21 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
             Ok(text)
         }
         Command::Settings => unreachable!("handled above"),
+        Command::Logs => {
+            let text = handle_logs(state, msg).await;
+            // Sensitive content: visible only to the invoker in groups.
+            if is_group(&msg.chat) {
+                if let Some(user) = msg.from.as_deref() {
+                    if post_ephemeral(state, msg.chat.id, user.id, &text, None)
+                        .await
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+            }
+            Ok(text)
+        }
     };
     let text = match answer {
         Ok(text) | Err(text) => text,
@@ -130,6 +146,94 @@ async fn can_change_settings(state: &AppState, msg: &Message) -> bool {
         Some(user) => super::settings::can_manage_settings(state, &msg.chat, user).await,
         None => false,
     }
+}
+
+/// Newest rolled log file with the given prefix (`name.YYYY-MM-DD`).
+fn latest_log_file(dir: &std::path::Path, prefix: &str) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix))
+        .max()
+        .map(|n| dir.join(n))
+}
+
+/// Whether a log line belongs to a chat. Matches `chat=<id>` followed by a
+/// non-digit, so chat `-1001` never matches `-10012`.
+fn line_matches_chat(line: &str, chat_id: i64) -> bool {
+    let tag = format!("chat={chat_id}");
+    line.split(&tag)
+        .skip(1)
+        .any(|rest| rest.chars().next().is_none_or(|c| !c.is_ascii_digit()))
+}
+
+/// Last `max` lines of a log dump, optionally scoped to one chat.
+fn tail_log_lines(text: &str, chat: Option<i64>, max: usize) -> Vec<&str> {
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| match chat {
+            None => true,
+            Some(id) => line_matches_chat(l, id),
+        })
+        .collect();
+    kept.into_iter().rev().take(max).rev().collect()
+}
+
+/// Handler of `/logs`: tail of the rolling file log. Log lines carry other
+/// chats' message snippets, so in groups only chat administrators may read
+/// them (scoped to their own chat); in a DM only the bot owner
+/// (`ADMIN_IDS`). Others get a denial instead of the log.
+async fn handle_logs(state: &AppState, msg: &Message) -> String {
+    const MAX_LINES: usize = 25;
+    let Some(user) = msg.from.as_deref() else {
+        return "🔒 Журнал доступен администраторам.".into();
+    };
+    let group = is_group(&msg.chat);
+    let allowed = if group {
+        super::settings::can_manage_settings(state, &msg.chat, user).await
+    } else {
+        state.cfg.admin_ids.contains(&user.id)
+    };
+    if !allowed {
+        return "🔒 Журнал доступен администраторам чата (в личке — владельцу бота).".into();
+    }
+    let Some(raw) = std::env::var("LOG_FILE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return "Файловый лог выключен: задайте LOG_FILE.".into();
+    };
+    let path = std::path::PathBuf::from(raw);
+    let Some(latest) = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .and_then(|dir| {
+            path.file_name()
+                .map(|prefix| latest_log_file(dir, &prefix.to_string_lossy()))
+        })
+        .flatten()
+    else {
+        return "Не нашёл файлов лога.".into();
+    };
+    let Ok(content) = tokio::fs::read_to_string(&latest).await else {
+        return "Не смог прочитать файл лога.".into();
+    };
+    let scope = group.then_some(msg.chat.id);
+    let tail = tail_log_lines(&content, scope, MAX_LINES);
+    if tail.is_empty() {
+        return "В логе пока пусто.".into();
+    }
+    let name = latest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut body = format!("📄 {name}\n{}", tail.join("\n"));
+    if body.chars().count() > MAX_REPLY_CHARS {
+        let truncated: String = body.chars().take(MAX_REPLY_CHARS - 1).collect();
+        body = format!("{truncated}…");
+    }
+    format!("<pre>{}</pre>", escape_html(&body))
 }
 
 /// Handler of the manual `/l <text>` command: run the same hypothesis

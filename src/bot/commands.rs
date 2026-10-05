@@ -20,6 +20,8 @@ pub enum Command {
     /// Manual translation: the text after the command (may be empty when the
     /// command is used as a reply).
     L(String),
+    /// Recent log tail for administrators.
+    Logs,
 }
 
 /// Parse a message text as a slash command addressed to this bot.
@@ -49,6 +51,7 @@ pub fn parse_command(text: &str, bot_username: Option<&str>) -> Option<Command> 
         "on" => Some(Command::On),
         "off" => Some(Command::Off),
         "l" => Some(Command::L(args.to_string())),
+        "logs" => Some(Command::Logs),
         _ => None,
     }
 }
@@ -76,11 +79,12 @@ pub async fn set_my_commands(state: &AppState) {
         ),
         mk("on", "включить исправление раскладки в этом чате", false),
         mk("off", "выключить исправление в этом чате", false),
+        mk("logs", "последние строки лога (админ)", true),
     ];
     let params = frankenstein::methods::SetMyCommandsParams::builder()
         .commands(commands)
         .build();
-    if let Err(e) = send_with_retry("settings menu", || state.api.set_my_commands(&params)).await {
+    if let Err(e) = send_with_retry("set commands", || state.api.set_my_commands(&params)).await {
         warn!(error = %e, "set_my_commands failed; continuing");
     }
 }
