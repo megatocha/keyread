@@ -1100,6 +1100,153 @@ mod tests {
         assert_eq!(escape_html("привет"), "привет");
     }
 
+    /// End-to-end `/logs` delivery through a mock Telegram server: every
+    /// `sendMessage` body is recorded, so this fails if an HTML answer ever
+    /// goes out as plain text again (the `<pre>`-shown-literally bug).
+    /// Covers both paths — plain send in DM, ephemeral send in groups.
+    #[tokio::test]
+    async fn logs_answers_are_sent_as_html() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::config::Config;
+        use crate::detection::{DetectionConfig, Engine};
+        use crate::state::{AppState, Metrics};
+        use crate::storage::Storage;
+
+        // Log file and sqlite side by side (the db name must not match the
+        // log prefix, or latest_log_file would pick it up).
+        let dir = std::env::temp_dir().join(format!("keyread-e2e-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("keyread.log.2026-10-05"),
+            "2026-10-05T21:12:38.111Z  INFO keyread::bot::handlers: layout slip detected chat=-1001 pair=ru->uk\n\
+             2026-10-05T21:13:00.000Z  INFO keyread::bot::handlers: layout slip detected chat=-1002 pair=en->ru\n",
+        )
+        .unwrap();
+        // handle_logs reads this at call time; no other test touches it.
+        std::env::set_var("LOG_FILE", dir.join("keyread.log"));
+
+        let bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let echo = Message::builder()
+            .message_id(1)
+            .date(1)
+            .chat(Chat::builder().id(1).type_field(ChatType::Private).build())
+            .build();
+        let echo_json = serde_json::to_value(&echo).unwrap();
+        let member_json = serde_json::json!({
+            "status": "administrator",
+            "user": {"id": 7, "is_bot": false, "first_name": "Owner"},
+            "can_be_edited": false,
+            "is_anonymous": false,
+            "can_manage_chat": true,
+            "can_delete_messages": true,
+            "can_manage_video_chats": false,
+            "can_restrict_members": false,
+            "can_promote_members": false,
+            "can_change_info": false,
+            "can_invite_users": false,
+            "can_send_welcome_messages": false,
+        });
+        let bodies_send = bodies.clone();
+        let app = axum::Router::new()
+            .route(
+                "/sendMessage",
+                axum::routing::post(
+                    move |body: axum::body::Bytes| {
+                        let bodies_send = bodies_send.clone();
+                        let echo_json = echo_json.clone();
+                        async move {
+                            bodies_send.lock().unwrap().push(
+                                serde_json::from_slice(&body).expect("sendMessage body is JSON"),
+                            );
+                            axum::Json(serde_json::json!({"ok": true, "result": echo_json}))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/getChatMember",
+                axum::routing::post(move || {
+                    let member_json = member_json.clone();
+                    async move {
+                        axum::Json(serde_json::json!({"ok": true, "result": member_json}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let api = frankenstein::client_reqwest::Bot::new_url(format!("http://{addr}"));
+        let cfg = Config {
+            bot_token: "test".to_string(),
+            db_path: dir.join("test.db"),
+            enabled_langs: vec![Lang::Ru],
+            reply_template: "{translation}".to_string(),
+            threshold_nats: 1.0,
+            health_port: 0,
+            admin_ids: vec![7],
+        };
+        let storage = Storage::open(&dir.join("test.db")).await.unwrap();
+        let engine = Engine::new(DetectionConfig::default(), vec![Lang::Ru]);
+        let state = AppState::new(
+            cfg,
+            api,
+            None,
+            engine,
+            storage,
+            std::sync::Arc::new(Metrics::default()),
+        );
+
+        fn incoming(chat_id: i64, chat_type: ChatType, user_id: u64) -> Message {
+            let user = User::builder()
+                .id(user_id)
+                .is_bot(false)
+                .first_name("Owner")
+                .build();
+            Message::builder()
+                .message_id(11)
+                .date(1)
+                .chat(Chat::builder().id(chat_id).type_field(chat_type).build())
+                .maybe_from(Some(user))
+                .text("/logs")
+                .build()
+        }
+
+        // DM: plain send; group: ephemeral send visible only to the invoker.
+        command(&state, &incoming(7, ChatType::Private, 7), Command::Logs).await;
+        command(
+            &state,
+            &incoming(-1001, ChatType::Supergroup, 7),
+            Command::Logs,
+        )
+        .await;
+
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
+
+        // DM answer: HTML, no ephemeral wrapper.
+        assert_eq!(bodies[0]["parse_mode"], "HTML", "{bodies:?}");
+        let dm_text = bodies[0]["text"].as_str().expect("text is a string");
+        assert!(dm_text.contains("<pre>"), "{dm_text}");
+        assert!(
+            bodies[0].get("ephemeral_message_parameters").is_none(),
+            "{bodies:?}"
+        );
+
+        // Group answer: HTML inside the ephemeral wrapper, scoped to the user
+        // and to this chat's lines only.
+        assert_eq!(bodies[1]["parse_mode"], "HTML", "{bodies:?}");
+        assert_eq!(
+            bodies[1]["ephemeral_message_parameters"]["receiver_user_id"], 7,
+            "{bodies:?}"
+        );
+        let group_text = bodies[1]["text"].as_str().expect("text is a string");
+        assert!(group_text.contains("21:12:38"), "{group_text}");
+        assert!(!group_text.contains("21:13:00"), "{group_text}");
+        assert!(!group_text.contains("2026-10-05T"), "{group_text}");
+    }
+
     #[test]
     fn short_log_time_keeps_only_clock() {
         assert_eq!(
