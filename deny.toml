@@ -28,7 +28,9 @@ workspace-default-features = "allow"
 external-default-features = "allow"
 
 [licenses]
-unlicensed = "deny"
+# NOTE: `unlicensed`/`deny`/`copyleft` keys no longer exist — every license
+# not listed here is denied by default. Unlicensed crates need a
+# `[[licenses.clarify]]` entry instead.
 confidence-threshold = 0.8
 allow = [
     "MIT",
