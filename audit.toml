@@ -1,0 +1,6 @@
+# cargo-audit policy: ignore advisories that do not apply to this project.
+# RUSTSEC-2023-0071 (rsa, Marvin timing attack): no upstream patch exists;
+# rsa is pulled only by sqlx-mysql, which is never enabled (sqlite-only
+# build), so the vulnerable code is never compiled into the binary.
+[advisories]
+ignore = ["RUSTSEC-2023-0071"]

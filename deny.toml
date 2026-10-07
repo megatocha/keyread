@@ -5,10 +5,20 @@
 # or pick a different crate. Copyleft (GPL/AGPL/LGPL) stays denied.
 
 [advisories]
-vulnerability = "deny"
-unmaintained = "warn"
+# NOTE: `vulnerability`/`notice`/`severity-threshold` keys no longer exist —
+# current cargo-deny always errors on vulnerabilities; specific advisories
+# that do not apply are silenced via `ignore` below.
 yanked = "warn"
-notice = "warn"
+# Only our direct dependencies can fail on unmaintained/unsound; transitive
+# ones (e.g. paste via the sqlx macro stack) merely warn.
+unmaintained = "workspace"
+unsound = "workspace"
+ignore = [
+    # No upstream patch exists (still affected as of 2026-09). rsa is pulled
+    # only by sqlx-mysql, which is never enabled (sqlite-only build), so the
+    # vulnerable timing side-channel is not reachable in our binary.
+    { id = "RUSTSEC-2023-0071", reason = "rsa via sqlx-mysql only; mysql support never enabled, vulnerable code never compiled" },
+]
 
 [bans]
 multiple-versions = "warn"
