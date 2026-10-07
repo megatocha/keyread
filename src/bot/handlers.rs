@@ -102,9 +102,16 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
             // such — the shared plain-text sender below would show tags.
             if is_group(&msg.chat) {
                 if let Some(user) = msg.from.as_deref() {
-                    if post_ephemeral(state, msg.chat.id, user.id, &text, None, Some(ParseMode::Html))
-                        .await
-                        .is_ok()
+                    if post_ephemeral(
+                        state,
+                        msg.chat.id,
+                        user.id,
+                        &text,
+                        None,
+                        Some(ParseMode::Html),
+                    )
+                    .await
+                    .is_ok()
                     {
                         return;
                     }
@@ -278,7 +285,12 @@ fn parse_rfc3339_hms(s: &str) -> Option<String> {
     if d.len() != 10 || d[4] != b'-' || d[7] != b'-' {
         return None;
     }
-    if !d[..4].iter().chain(&d[5..7]).chain(&d[8..10]).all(|b| b.is_ascii_digit()) {
+    if !d[..4]
+        .iter()
+        .chain(&d[5..7])
+        .chain(&d[8..10])
+        .all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     if time.len() < 8 {
@@ -289,10 +301,19 @@ fn parse_rfc3339_hms(s: &str) -> Option<String> {
     if b[2] != b':' || b[5] != b':' {
         return None;
     }
-    if !b[..2].iter().chain(&b[3..5]).chain(&b[6..8]).all(|b| b.is_ascii_digit()) {
+    if !b[..2]
+        .iter()
+        .chain(&b[3..5])
+        .chain(&b[6..8])
+        .all(|b| b.is_ascii_digit())
+    {
         return None;
     }
-    let (hh, mm, ss): (u32, u32, u32) = (hms[..2].parse().ok()?, hms[3..5].parse().ok()?, hms[6..8].parse().ok()?);
+    let (hh, mm, ss): (u32, u32, u32) = (
+        hms[..2].parse().ok()?,
+        hms[3..5].parse().ok()?,
+        hms[6..8].parse().ok()?,
+    );
     if hh > 23 || mm > 59 || ss > 60 {
         return None;
     }
@@ -1093,7 +1114,10 @@ mod tests {
         );
         assert_eq!(short_log_time("2026-10-05T21:12:38.1Z"), "21:12:38");
         assert_eq!(short_log_time("not a timestamp"), "not a timestamp");
-        assert_eq!(short_log_time("2026-13-05T99:99:99Z  x"), "2026-13-05T99:99:99Z  x");
+        assert_eq!(
+            short_log_time("2026-13-05T99:99:99Z  x"),
+            "2026-13-05T99:99:99Z  x"
+        );
         assert_eq!(short_log_time(""), "");
     }
 
