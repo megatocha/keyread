@@ -81,10 +81,12 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
                 Ok(text) | Err(text) => text,
             };
             // In groups the /l answer is ephemeral — visible only to the
-            // invoker, so manual lookups don't spam the chat.
+            // invoker, so manual lookups don't spam the chat. No keyboard:
+            // the mute button belongs to replacement-mode notices only
+            // (see send_ephemeral), not to translations.
             if is_group(&msg.chat) {
                 if let Some(user) = msg.from.as_deref() {
-                    if send_ephemeral(state, msg.chat.id, user.id, &text)
+                    if post_ephemeral(state, msg.chat.id, user.id, &text, None, None)
                         .await
                         .is_ok()
                     {
@@ -852,9 +854,11 @@ async fn send_delete_failed_notice(state: &AppState, chat_id: i64, user_id: u64)
     }
 }
 
-/// Send an ephemeral group message (visible only to `user_id`) with a
-/// "don't notify again" mute button. Returns the assigned ephemeral message
-/// id, if Telegram reported one.
+/// Send a replacement-mode notice: an ephemeral group message (visible only
+/// to `user_id`) with a "don't notify again" mute button. For other
+/// ephemeral answers (like `/l` translations) use `post_ephemeral` directly
+/// — they must not carry the mute button. Returns the assigned ephemeral
+/// message id, if Telegram reported one.
 async fn send_ephemeral(
     state: &AppState,
     chat_id: i64,
@@ -1221,9 +1225,17 @@ mod tests {
             Command::Logs,
         )
         .await;
+        // Manual translation in a group: ephemeral too, but with no keyboard
+        // — the mute button belongs to replacement-mode notices only.
+        command(
+            &state,
+            &incoming(-1001, ChatType::Supergroup, 7),
+            Command::L("z pfvtnbk".to_string()),
+        )
+        .await;
 
         let bodies = bodies.lock().unwrap();
-        assert_eq!(bodies.len(), 2, "{bodies:?}");
+        assert_eq!(bodies.len(), 3, "{bodies:?}");
 
         // DM answer: HTML, no ephemeral wrapper.
         assert_eq!(bodies[0]["parse_mode"], "HTML", "{bodies:?}");
@@ -1245,6 +1257,20 @@ mod tests {
         assert!(group_text.contains("21:12:38"), "{group_text}");
         assert!(!group_text.contains("21:13:00"), "{group_text}");
         assert!(!group_text.contains("2026-10-05T"), "{group_text}");
+        assert!(
+            bodies[1].get("reply_markup").is_none(),
+            "logs carry no buttons: {bodies:?}"
+        );
+
+        // /l answer: ephemeral, HTML-free plain text, and no keyboard at all.
+        assert!(
+            bodies[2]["ephemeral_message_parameters"]["receiver_user_id"] == 7,
+            "{bodies:?}"
+        );
+        assert!(
+            bodies[2].get("reply_markup").is_none(),
+            "mute button leaked onto /l: {bodies:?}"
+        );
     }
 
     #[test]
