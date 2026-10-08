@@ -1314,6 +1314,13 @@ pub async fn callback(state: &AppState, q: &frankenstein::types::CallbackQuery) 
     }
 }
 
+/// Re-rendering identical content is a normal outcome, not an error:
+/// Telegram answers edits-to-same with HTTP 400, e.g. when a client ignores
+/// the disabled flag on the current-day button and the tap goes through.
+fn is_not_modified(e: &frankenstein::Error) -> bool {
+    e.to_string().contains("message is not modified")
+}
+
 /// Day switch on a `/logs` answer: re-render the chosen day in place —
 /// `editMessageText` in DMs (message id comes from the query itself),
 /// `editEphemeralMessageText` in groups (ephemeral id rides in the payload,
@@ -1358,9 +1365,11 @@ async fn logs_callback(state: &AppState, q: &frankenstein::types::CallbackQuery)
         })
         .await
         {
-            warn!(error = %e, "failed to switch logs day");
-            ack_query(state, q, Some("Не удалось обновить.")).await;
-            return;
+            if !is_not_modified(&e) {
+                warn!(error = %e, "failed to switch logs day");
+                ack_query(state, q, Some("Не удалось обновить.")).await;
+                return;
+            }
         }
     } else {
         let Some((chat_id, message_id)) = query_message_target(q) else {
@@ -1376,9 +1385,11 @@ async fn logs_callback(state: &AppState, q: &frankenstein::types::CallbackQuery)
             .build();
         if let Err(e) = send_with_retry("edit logs", || state.api.edit_message_text(&params)).await
         {
-            warn!(error = %e, "failed to switch logs day");
-            ack_query(state, q, Some("Не удалось обновить.")).await;
-            return;
+            if !is_not_modified(&e) {
+                warn!(error = %e, "failed to switch logs day");
+                ack_query(state, q, Some("Не удалось обновить.")).await;
+                return;
+            }
         }
     }
     ack_query(state, q, None).await;
@@ -1793,6 +1804,28 @@ mod tests {
         );
         assert!(logs_keyboard(false, 7, 7, 0, &days[..1], "2026-10-04").is_none());
         assert!(logs_keyboard(false, 7, 7, 0, &days, "2026-10-09").is_none());
+    }
+
+    #[test]
+    fn not_modified_matcher() {
+        use frankenstein::response::{ErrorResponse, ResponseParameters};
+        let same = frankenstein::Error::Api(ErrorResponse {
+            ok: false,
+            description: "Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message".to_string(),
+            error_code: 400,
+            parameters: None,
+        });
+        assert!(is_not_modified(&same));
+        let other = frankenstein::Error::Api(ErrorResponse {
+            ok: false,
+            description: "Bad Request: message to edit not found".to_string(),
+            error_code: 400,
+            parameters: Some(ResponseParameters {
+                migrate_to_chat_id: None,
+                retry_after: None,
+            }),
+        });
+        assert!(!is_not_modified(&other));
     }
 
     #[test]
