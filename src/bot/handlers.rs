@@ -8,9 +8,9 @@ use frankenstein::methods::{
     EditMessageReplyMarkupParams, EditMessageTextParams, SendMessageParams,
 };
 use frankenstein::types::{
-    Chat, ChatType, DisabledButton, EphemeralMessageParameters, InlineKeyboardButton,
-    InlineKeyboardMarkup, LinkPreviewOptions, Message, MessageEntity, MessageEntityType,
-    ReplyMarkup, ReplyParameters, User,
+    Chat, ChatType, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup,
+    LinkPreviewOptions, Message, MessageEntity, MessageEntityType, ReplyMarkup, ReplyParameters,
+    User,
 };
 use frankenstein::{AsyncTelegramApi, ParseMode};
 use tracing::{info, warn};
@@ -349,10 +349,9 @@ fn logs_callback_data(ephemeral: bool, chat_id: i64, user_id: u64, lid: i32, dat
     }
 }
 
-/// Day-switch row for `/logs`: previous/current/next day, the current one
-/// disabled. `lid` identifies the message being edited (regular id in DMs,
-/// ephemeral id in groups — DM payloads skip it since the query carries the
-/// message). None when there is a single day.
+/// Day-switch row for `/logs`: previous/next day around the current one.
+/// The current day needs no button — it is already shown in the header.
+/// None when there is a single day.
 fn logs_keyboard(
     ephemeral: bool,
     chat_id: i64,
@@ -370,20 +369,16 @@ fn logs_keyboard(
         row.push(nav_button(
             &format!("◄ {}", day_label(prev)),
             &logs_callback_data(ephemeral, chat_id, user_id, lid, prev),
-            false,
         ));
     }
-    row.push(nav_button(
-        &day_label(current),
-        &logs_callback_data(ephemeral, chat_id, user_id, lid, current),
-        true,
-    ));
     if let Some(next) = days.get(pos + 1) {
         row.push(nav_button(
             &format!("{} ►", day_label(next)),
             &logs_callback_data(ephemeral, chat_id, user_id, lid, next),
-            false,
         ));
+    }
+    if row.is_empty() {
+        return None;
     }
     Some(InlineKeyboardMarkup {
         inline_keyboard: vec![row],
@@ -391,15 +386,11 @@ fn logs_keyboard(
     })
 }
 
-fn nav_button(label: &str, data: &str, disabled: bool) -> InlineKeyboardButton {
-    let button = InlineKeyboardButton::builder()
+fn nav_button(label: &str, data: &str) -> InlineKeyboardButton {
+    InlineKeyboardButton::builder()
         .text(label)
-        .callback_data(data);
-    if disabled {
-        button.disabled(DisabledButton {}).build()
-    } else {
-        button.build()
-    }
+        .callback_data(data)
+        .build()
 }
 
 /// Parsed `/logs` day-switch payload (`logs:{d|e}:{chat}:{user}:[{lid}:]{date}`).
@@ -1315,8 +1306,8 @@ pub async fn callback(state: &AppState, q: &frankenstein::types::CallbackQuery) 
 }
 
 /// Re-rendering identical content is a normal outcome, not an error:
-/// Telegram answers edits-to-same with HTTP 400, e.g. when a client ignores
-/// the disabled flag on the current-day button and the tap goes through.
+/// Telegram answers edits-to-same with HTTP 400, e.g. on a double tap while
+/// the first edit is still in flight.
 fn is_not_modified(e: &frankenstein::Error) -> bool {
     e.to_string().contains("message is not modified")
 }
@@ -1773,31 +1764,37 @@ mod tests {
     }
 
     #[test]
-    fn logs_keyboard_links_neighbors_and_disables_current() {
+    fn logs_keyboard_links_neighbors_only() {
         let days = vec![
             "2026-10-04".to_string(),
             "2026-10-05".to_string(),
             "2026-10-06".to_string(),
         ];
+        // Middle day: previous and next, no button for the current one.
         let kb = logs_keyboard(false, 7, 7, 0, &days, "2026-10-05").unwrap();
         let row = &kb.inline_keyboard[0];
-        assert_eq!(row.len(), 3);
+        assert_eq!(row.len(), 2);
         assert_eq!(
             row[0].callback_data.as_deref(),
             Some("logs:d:7:7:2026-10-04")
         );
-        assert!(row[0].disabled.is_none());
-        assert!(row[1].disabled.is_some(), "current day is disabled");
+        assert!(row[0].text.contains("4 окт"), "{}", row[0].text);
         assert_eq!(
-            row[2].callback_data.as_deref(),
+            row[1].callback_data.as_deref(),
             Some("logs:d:7:7:2026-10-06")
         );
-        // Edges have no outer neighbor; a single day has no keyboard.
+        assert!(row[1].text.contains("6 окт"), "{}", row[1].text);
+        // Edges have a single neighbor; a single day has no keyboard.
         let first = logs_keyboard(false, 7, 7, 0, &days, "2026-10-04").unwrap();
-        assert_eq!(first.inline_keyboard[0].len(), 2);
+        assert_eq!(first.inline_keyboard[0].len(), 1);
+        assert!(first.inline_keyboard[0][0]
+            .callback_data
+            .as_deref()
+            .unwrap()
+            .ends_with("2026-10-05"));
         let last = logs_keyboard(true, -1001, 7, 9, &days, "2026-10-06").unwrap();
         let row = &last.inline_keyboard[0];
-        assert_eq!(row.len(), 2);
+        assert_eq!(row.len(), 1);
         assert_eq!(
             row[0].callback_data.as_deref(),
             Some("logs:e:-1001:7:9:2026-10-05")
