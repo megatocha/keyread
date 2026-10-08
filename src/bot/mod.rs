@@ -137,6 +137,8 @@ where
 
 /// Resolves on SIGINT (all platforms) or SIGTERM (unix) — `docker stop`
 /// sends SIGTERM. Also used by the health server for graceful shutdown.
+/// Deliberately silent: two components await it, so any log here would
+/// print twice; each caller logs its own stop line instead.
 pub async fn shutdown_signal() {
     #[cfg(unix)]
     {
@@ -153,7 +155,6 @@ pub async fn shutdown_signal() {
             .await
             .expect("cannot install Ctrl-C handler");
     }
-    tracing::info!("shutdown signal received");
 }
 
 #[cfg(test)]

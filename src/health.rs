@@ -62,6 +62,8 @@ pub async fn serve(
                 .await
             {
                 error!(error = %e, "health server failed");
+            } else {
+                info!("health server stopped");
             }
         }
         Err(e) => error!(error = %e, port, "cannot bind health server"),
