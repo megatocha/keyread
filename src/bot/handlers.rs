@@ -370,6 +370,22 @@ async fn handle_forced(
     }
 }
 
+/// Private-chat handling: every user message is a translation request, so it
+/// runs the forced (`/l`-equivalent) ranking without confidence gates or
+/// master switches — target and blocked languages still apply, exactly like
+/// `/l`. Stats are recorded by `handle_forced` on success.
+async fn direct_message(state: &AppState, msg: &Message, from: &User, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    state
+        .metrics
+        .messages_analyzed
+        .fetch_add(1, Ordering::Relaxed);
+    let reply = handle_forced(state, msg.chat.id, text, Some((from.id, full_name(from)))).await;
+    send_correction(state, msg.chat.id, &reply).await;
+}
+
 pub async fn message(state: &AppState, msg: &Message) {
     state.metrics.messages_seen.fetch_add(1, Ordering::Relaxed);
     // Service message about newcomers: greet each of them ephemerally.
@@ -394,6 +410,14 @@ pub async fn message(state: &AppState, msg: &Message) {
         t == "настройки" || t.eq_ignore_ascii_case("settings")
     }) {
         super::settings::send_menu(state, &msg.chat, Some(msg.message_id), Some(from.id)).await;
+        return;
+    }
+
+    // Private chat: no crowd to filter — any message from the user is a
+    // translation request, so it goes through the forced (/l-equivalent)
+    // path instead of the confidence-gated group detection below.
+    if is_private(&msg.chat) {
+        direct_message(state, msg, from, &text).await;
         return;
     }
 
@@ -487,6 +511,10 @@ pub async fn message(state: &AppState, msg: &Message) {
 
 fn is_group(chat: &Chat) -> bool {
     matches!(chat.type_field, ChatType::Group | ChatType::Supergroup)
+}
+
+fn is_private(chat: &Chat) -> bool {
+    matches!(chat.type_field, ChatType::Private)
 }
 
 /// Whether automatic corrections may fire for one author's message: the
@@ -1069,6 +1097,7 @@ fn help_text() -> String {
      /settings — настройки чата (кнопки, только для админов)\n\
      /on — включить в этом чате\n\
      /off — выключить в этом чате\n\n\
+     В личке переводит сразу любое сообщение — как /l, без команды.\n\n\
      Ответы приходят обычным сообщением без уведомления. По умолчанию включена \
      замена: сообщение с неверной раскладкой удаляется, а бот публикует перевод.\
      \n\nВ группах мне нужно разрешение видеть все \
@@ -1202,7 +1231,7 @@ mod tests {
             std::sync::Arc::new(Metrics::default()),
         );
 
-        fn incoming(chat_id: i64, chat_type: ChatType, user_id: u64) -> Message {
+        fn incoming(chat_id: i64, chat_type: ChatType, user_id: u64, text: &str) -> Message {
             let user = User::builder()
                 .id(user_id)
                 .is_bot(false)
@@ -1213,15 +1242,20 @@ mod tests {
                 .date(1)
                 .chat(Chat::builder().id(chat_id).type_field(chat_type).build())
                 .maybe_from(Some(user))
-                .text("/logs")
+                .text(text)
                 .build()
         }
 
         // DM: plain send; group: ephemeral send visible only to the invoker.
-        command(&state, &incoming(7, ChatType::Private, 7), Command::Logs).await;
         command(
             &state,
-            &incoming(-1001, ChatType::Supergroup, 7),
+            &incoming(7, ChatType::Private, 7, "/logs"),
+            Command::Logs,
+        )
+        .await;
+        command(
+            &state,
+            &incoming(-1001, ChatType::Supergroup, 7, "/logs"),
             Command::Logs,
         )
         .await;
@@ -1229,13 +1263,15 @@ mod tests {
         // — the mute button belongs to replacement-mode notices only.
         command(
             &state,
-            &incoming(-1001, ChatType::Supergroup, 7),
+            &incoming(-1001, ChatType::Supergroup, 7, "/l"),
             Command::L("z pfvtnbk".to_string()),
         )
         .await;
+        // Plain message in DM: auto-translated like /l, no command needed.
+        message(&state, &incoming(7, ChatType::Private, 7, "z pfvtnbk")).await;
 
         let bodies = bodies.lock().unwrap();
-        assert_eq!(bodies.len(), 3, "{bodies:?}");
+        assert_eq!(bodies.len(), 4, "{bodies:?}");
 
         // DM answer: HTML, no ephemeral wrapper.
         assert_eq!(bodies[0]["parse_mode"], "HTML", "{bodies:?}");
@@ -1271,6 +1307,15 @@ mod tests {
             bodies[2].get("reply_markup").is_none(),
             "mute button leaked onto /l: {bodies:?}"
         );
+
+        // DM auto-translation: plain reply with the forced (/l-equivalent)
+        // translation, no command involved.
+        assert!(
+            bodies[3].get("parse_mode").is_none(),
+            "plain translation needs no parse mode: {bodies:?}"
+        );
+        let dm_auto = bodies[3]["text"].as_str().expect("text is a string");
+        assert!(dm_auto.contains("я заметил"), "{dm_auto}");
     }
 
     #[test]
