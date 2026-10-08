@@ -98,38 +98,55 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
         }
         Command::Settings => unreachable!("handled above"),
         Command::Logs => {
-            let text = handle_logs(state, msg).await;
-            // Sensitive content: visible only to the invoker in groups.
-            // The body is HTML (`<pre>`), so both paths must parse it as
-            // such — the shared plain-text sender below would show tags.
-            if is_group(&msg.chat) {
-                if let Some(user) = msg.from.as_deref() {
-                    if post_ephemeral(
-                        state,
-                        msg.chat.id,
-                        user.id,
-                        &text,
-                        None,
-                        Some(ParseMode::Html),
-                    )
-                    .await
-                    .is_ok()
-                    {
-                        return;
+            // HTML log dumps need an HTML-parsing sender; plain denials go
+            // through the shared plain-text sender below (ephemerally in
+            // groups, so strangers' attempts stay invisible).
+            match handle_logs(state, msg).await {
+                LogsAnswer::Html(text) => {
+                    if is_group(&msg.chat) {
+                        if let Some(user) = msg.from.as_deref() {
+                            if post_ephemeral(
+                                state,
+                                msg.chat.id,
+                                user.id,
+                                &text,
+                                None,
+                                Some(ParseMode::Html),
+                            )
+                            .await
+                            .is_ok()
+                            {
+                                return;
+                            }
+                        }
                     }
+                    let params = SendMessageParams::builder()
+                        .chat_id(chat_id)
+                        .text(text)
+                        .parse_mode(ParseMode::Html)
+                        .build();
+                    if let Err(e) =
+                        send_with_retry("logs answer", || state.api.send_message(&params)).await
+                    {
+                        warn!(error = %e, "failed to send logs answer");
+                        state.metrics.note_send_error();
+                    }
+                    return;
+                }
+                LogsAnswer::Plain(text) => {
+                    if is_group(&msg.chat) {
+                        if let Some(user) = msg.from.as_deref() {
+                            if post_ephemeral(state, msg.chat.id, user.id, &text, None, None)
+                                .await
+                                .is_ok()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                    Ok(text)
                 }
             }
-            let params = SendMessageParams::builder()
-                .chat_id(chat_id)
-                .text(text)
-                .parse_mode(ParseMode::Html)
-                .build();
-            if let Err(e) = send_with_retry("logs answer", || state.api.send_message(&params)).await
-            {
-                warn!(error = %e, "failed to send logs answer");
-                state.metrics.note_send_error();
-            }
-            return;
         }
     };
     let text = match answer {
@@ -201,29 +218,30 @@ fn tail_log_lines(text: &str, chat: Option<i64>, max: usize) -> Vec<&str> {
     kept.into_iter().rev().take(max).rev().collect()
 }
 
-/// Handler of `/logs`: tail of the rolling file log. Log lines carry other
-/// chats' message snippets, so in groups only chat administrators may read
-/// them (scoped to their own chat); in a DM only the bot owner
-/// (`ADMIN_IDS`). Others get a denial instead of the log.
-async fn handle_logs(state: &AppState, msg: &Message) -> String {
+/// Handler of `/logs`: tail of the rolling file log. Owner-only (`ADMIN_IDS`):
+/// the command is hidden from the public menu, and anyone else gets a flat
+/// denial instead of the log.
+/// What `/logs` produced: an HTML log dump or a plain-text status/denial.
+/// The sender must HTML-parse only the former.
+enum LogsAnswer {
+    Html(String),
+    Plain(String),
+}
+
+async fn handle_logs(state: &AppState, msg: &Message) -> LogsAnswer {
     const MAX_LINES: usize = 25;
+    const DENIED: &str = "🔒 Нет доступа.";
     let Some(user) = msg.from.as_deref() else {
-        return "🔒 Журнал доступен администраторам.".into();
+        return LogsAnswer::Plain(DENIED.into());
     };
-    let group = is_group(&msg.chat);
-    let allowed = if group {
-        super::settings::can_manage_settings(state, &msg.chat, user).await
-    } else {
-        state.cfg.admin_ids.contains(&user.id)
-    };
-    if !allowed {
-        return "🔒 Журнал доступен администраторам чата (в личке — владельцу бота).".into();
+    if !state.cfg.admin_ids.contains(&user.id) {
+        return LogsAnswer::Plain(DENIED.into());
     }
     let Some(raw) = std::env::var("LOG_FILE")
         .ok()
         .filter(|s| !s.trim().is_empty())
     else {
-        return "Файловый лог выключен: задайте LOG_FILE.".into();
+        return LogsAnswer::Plain("Файловый лог выключен: задайте LOG_FILE.".into());
     };
     let path = std::path::PathBuf::from(raw);
     let Some(latest) = path
@@ -235,21 +253,21 @@ async fn handle_logs(state: &AppState, msg: &Message) -> String {
         })
         .flatten()
     else {
-        return "Не нашёл файлов лога.".into();
+        return LogsAnswer::Plain("Не нашёл файлов лога.".into());
     };
     let Ok(content) = tokio::fs::read_to_string(&latest).await else {
-        return "Не смог прочитать файл лога.".into();
+        return LogsAnswer::Plain("Не смог прочитать файл лога.".into());
     };
-    let scope = group.then_some(msg.chat.id);
+    let scope = is_group(&msg.chat).then_some(msg.chat.id);
     let tail = tail_log_lines(&content, scope, MAX_LINES);
     if tail.is_empty() {
-        return "В логе пока пусто.".into();
+        return LogsAnswer::Plain("В логе пока пусто.".into());
     }
     let name = latest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    logs_html(&name, &tail)
+    LogsAnswer::Html(logs_html(&name, &tail))
 }
 
 /// Render the `/logs` answer: file name plus tail lines inside a monospace
@@ -1269,9 +1287,16 @@ mod tests {
         .await;
         // Plain message in DM: auto-translated like /l, no command needed.
         message(&state, &incoming(7, ChatType::Private, 7, "z pfvtnbk")).await;
+        // Stranger's /logs: flat denial, visible to nobody else anyway.
+        command(
+            &state,
+            &incoming(8, ChatType::Private, 8, "/logs"),
+            Command::Logs,
+        )
+        .await;
 
         let bodies = bodies.lock().unwrap();
-        assert_eq!(bodies.len(), 4, "{bodies:?}");
+        assert_eq!(bodies.len(), 5, "{bodies:?}");
 
         // DM answer: HTML, no ephemeral wrapper.
         assert_eq!(bodies[0]["parse_mode"], "HTML", "{bodies:?}");
@@ -1316,6 +1341,19 @@ mod tests {
         );
         let dm_auto = bodies[3]["text"].as_str().expect("text is a string");
         assert!(dm_auto.contains("я заметил"), "{dm_auto}");
+
+        // Stranger gets nothing but a denial, sent as a plain message.
+        assert!(
+            bodies[4].get("parse_mode").is_none(),
+            "denial needs no parse mode: {bodies:?}"
+        );
+        assert!(
+            bodies[4].get("ephemeral_message_parameters").is_none(),
+            "{bodies:?}"
+        );
+        let denied = bodies[4]["text"].as_str().expect("text is a string");
+        assert!(denied.contains("Нет доступа"), "{denied}");
+        assert!(!denied.contains("<pre>"), "{denied}");
     }
 
     #[test]

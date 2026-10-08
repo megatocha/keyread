@@ -20,7 +20,8 @@ pub enum Command {
     /// Manual translation: the text after the command (may be empty when the
     /// command is used as a reply).
     L(String),
-    /// Recent log tail for administrators.
+    /// Log tail for the bot owner. Deliberately absent from the public
+    /// command menu: users must not know it exists.
     Logs,
 }
 
@@ -79,7 +80,6 @@ pub async fn set_my_commands(state: &AppState) {
         ),
         mk("on", "включить исправление раскладки в этом чате", false),
         mk("off", "выключить исправление в этом чате", false),
-        mk("logs", "последние строки лога (админ)", true),
     ];
     let params = frankenstein::methods::SetMyCommandsParams::builder()
         .commands(commands)

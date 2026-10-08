@@ -21,9 +21,8 @@ pub struct Config {
     pub threshold_nats: f64,
     /// Port for the health/metrics HTTP server; 0 disables the server.
     pub health_port: u16,
-    /// Telegram user ids allowed to read the log tail (`ADMIN_IDS`,
-    /// comma-separated). Empty = nobody (group chat admins can still use
-    /// `/logs` scoped to their own chat).
+    /// Telegram user ids allowed to read the owner-only log tail (`ADMIN_IDS`,
+    /// comma-separated). Empty = nobody can use `/logs` at all.
     pub admin_ids: Vec<u64>,
 }
 
