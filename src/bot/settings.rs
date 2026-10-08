@@ -504,12 +504,13 @@ fn langs_html(menu: &MenuData, enabled: &[Lang]) -> String {
     html
 }
 
-/// Blocked-languages view: every language the bot must never correct
-/// into, for deliberate language mixing.
+/// Blocked-languages view: layouts the bot must never correct *from* — text
+/// typed in them is not treated as a typo, for deliberate language mixing.
 fn blocks_html(blocked: &[Lang], enabled: &[Lang]) -> String {
     let mut html = String::from("<h3>🚫 Исключения</h3>");
     html.push_str(
-        "<p>Языки, которые бот не исправляет никогда. Подходит для осознанного смешения языков.</p>",
+        "<p>Раскладки, с которых бот не переводит никогда: набранное в них \
+         не считается опечаткой. Подходит для осознанного смешения языков.</p>",
     );
     let mut row = String::new();
     let mut in_row = 0;

@@ -4,12 +4,13 @@ use std::sync::atomic::Ordering;
 
 use frankenstein::methods::{
     AnswerCallbackQueryParams, CopyMessageParams, DeleteMessageParams,
-    EditEphemeralMessageReplyMarkupParams, SendMessageParams,
+    EditEphemeralMessageReplyMarkupParams, EditEphemeralMessageTextParams,
+    EditMessageReplyMarkupParams, EditMessageTextParams, SendMessageParams,
 };
 use frankenstein::types::{
-    Chat, ChatType, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup,
-    LinkPreviewOptions, Message, MessageEntity, MessageEntityType, ReplyMarkup, ReplyParameters,
-    User,
+    Chat, ChatType, DisabledButton, EphemeralMessageParameters, InlineKeyboardButton,
+    InlineKeyboardMarkup, LinkPreviewOptions, Message, MessageEntity, MessageEntityType,
+    ReplyMarkup, ReplyParameters, User,
 };
 use frankenstein::{AsyncTelegramApi, ParseMode};
 use tracing::{info, warn};
@@ -102,10 +103,14 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
             // through the shared plain-text sender below (ephemerally in
             // groups, so strangers' attempts stay invisible).
             match handle_logs(state, msg).await {
-                LogsAnswer::Html(text) => {
+                LogsAnswer::Html { text, date, days } => {
                     if is_group(&msg.chat) {
                         if let Some(user) = msg.from.as_deref() {
-                            if post_ephemeral(
+                            // Ephemeral: post the text first, then attach the
+                            // day-switch keyboard carrying the fresh ephemeral
+                            // id (same pattern as the mute button). A failed
+                            // post falls through to a plain send below.
+                            if let Ok(ephemeral_id) = post_ephemeral(
                                 state,
                                 msg.chat.id,
                                 user.id,
@@ -114,22 +119,67 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
                                 Some(ParseMode::Html),
                             )
                             .await
-                            .is_ok()
                             {
+                                if let (Some(user), Some(id)) = (msg.from.as_deref(), ephemeral_id)
+                                {
+                                    if let Some(keyboard) =
+                                        logs_keyboard(true, msg.chat.id, user.id, id, &days, &date)
+                                    {
+                                        let markup =
+                                            EditEphemeralMessageReplyMarkupParams::builder()
+                                                .chat_id(msg.chat.id)
+                                                .receiver_user_id(user.id)
+                                                .ephemeral_message_id(id)
+                                                .reply_markup(keyboard)
+                                                .build();
+                                        if let Err(e) =
+                                            send_with_retry("ephemeral logs markup", || {
+                                                state
+                                                    .api
+                                                    .edit_ephemeral_message_reply_markup(&markup)
+                                            })
+                                            .await
+                                        {
+                                            warn!(error = %e, "failed to attach logs keyboard");
+                                        }
+                                    }
+                                }
                                 return;
                             }
                         }
                     }
+                    // DM: plain send, then attach the day-switch keyboard to
+                    // the posted message.
                     let params = SendMessageParams::builder()
                         .chat_id(chat_id)
                         .text(text)
                         .parse_mode(ParseMode::Html)
                         .build();
-                    if let Err(e) =
-                        send_with_retry("logs answer", || state.api.send_message(&params)).await
-                    {
-                        warn!(error = %e, "failed to send logs answer");
-                        state.metrics.note_send_error();
+                    match send_with_retry("logs answer", || state.api.send_message(&params)).await {
+                        Ok(resp) => {
+                            if let Some(user) = msg.from.as_deref() {
+                                if let Some(keyboard) =
+                                    logs_keyboard(false, msg.chat.id, user.id, 0, &days, &date)
+                                {
+                                    let markup = EditMessageReplyMarkupParams::builder()
+                                        .chat_id(msg.chat.id)
+                                        .message_id(resp.result.message_id)
+                                        .reply_markup(keyboard)
+                                        .build();
+                                    if let Err(e) = send_with_retry("logs keyboard", || {
+                                        state.api.edit_message_reply_markup(&markup)
+                                    })
+                                    .await
+                                    {
+                                        warn!(error = %e, "failed to attach logs keyboard");
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            warn!(error = %e, "failed to send logs answer");
+                            state.metrics.note_send_error();
+                        }
                     }
                     return;
                 }
@@ -186,17 +236,6 @@ async fn can_change_settings(state: &AppState, msg: &Message) -> bool {
     }
 }
 
-/// Newest rolled log file with the given prefix (`name.YYYY-MM-DD`).
-fn latest_log_file(dir: &std::path::Path, prefix: &str) -> Option<std::path::PathBuf> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(prefix))
-        .max()
-        .map(|n| dir.join(n))
-}
-
 /// Whether a log line belongs to a chat. Matches `chat=<id>` followed by a
 /// non-digit, so chat `-1001` never matches `-10012`.
 fn line_matches_chat(line: &str, chat_id: i64) -> bool {
@@ -221,15 +260,237 @@ fn tail_log_lines(text: &str, chat: Option<i64>, max: usize) -> Vec<&str> {
 /// Handler of `/logs`: tail of the rolling file log. Owner-only (`ADMIN_IDS`):
 /// the command is hidden from the public menu, and anyone else gets a flat
 /// denial instead of the log.
-/// What `/logs` produced: an HTML log dump or a plain-text status/denial.
-/// The sender must HTML-parse only the former.
+/// What `/logs` produced: an HTML log dump (with its day and the available
+/// days for the switcher) or a plain-text status/denial. The sender must
+/// HTML-parse only the former.
 enum LogsAnswer {
-    Html(String),
+    Html {
+        text: String,
+        date: String,
+        days: Vec<String>,
+    },
     Plain(String),
 }
 
+/// Lines per `/logs` answer.
+const MAX_LOG_LINES: usize = 25;
+
+/// `LOG_FILE` split into its directory and file-name prefix
+/// (`/data/keyread.log` → (`/data`, `keyread.log`)).
+fn log_location() -> Option<(std::path::PathBuf, String)> {
+    let raw = std::env::var("LOG_FILE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())?;
+    let path = std::path::PathBuf::from(raw);
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())?
+        .to_path_buf();
+    let prefix = path.file_name()?.to_string_lossy().into_owned();
+    Some((dir, prefix))
+}
+
+/// `YYYY-MM-DD` shape check (key/display purposes only, no calendar validation).
+fn is_day_suffix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[..4]
+            .iter()
+            .chain(&b[5..7])
+            .chain(&b[8..10])
+            .all(|c| c.is_ascii_digit())
+}
+
+/// Available log days (`{prefix}.YYYY-MM-DD` files), oldest first. A bare
+/// `{prefix}` file carries no date, so it is skipped.
+fn log_day_files(dir: &std::path::Path, prefix: &str) -> Vec<(String, std::path::PathBuf)> {
+    let mut days: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .ok()
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(prefix))
+                .filter_map(|n| {
+                    n.strip_prefix(prefix)
+                        .and_then(|s| s.strip_prefix('.'))
+                        .filter(|d| is_day_suffix(d))
+                        .map(|d| (d.to_string(), dir.join(&n)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    days.sort();
+    days
+}
+
+/// `2026-10-07` → `7 окт` for the day-switch buttons.
+fn day_label(day: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
+    ];
+    if is_day_suffix(day) {
+        if let (Ok(m), Ok(d)) = (day[5..7].parse::<usize>(), day[8..10].parse::<usize>()) {
+            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return format!("{} {}", d, MONTHS[m - 1]);
+            }
+        }
+    }
+    day.to_string()
+}
+
+fn logs_callback_data(ephemeral: bool, chat_id: i64, user_id: u64, lid: i32, date: &str) -> String {
+    if ephemeral {
+        format!("logs:e:{chat_id}:{user_id}:{lid}:{date}")
+    } else {
+        format!("logs:d:{chat_id}:{user_id}:{date}")
+    }
+}
+
+/// Day-switch row for `/logs`: previous/current/next day, the current one
+/// disabled. `lid` identifies the message being edited (regular id in DMs,
+/// ephemeral id in groups — DM payloads skip it since the query carries the
+/// message). None when there is a single day.
+fn logs_keyboard(
+    ephemeral: bool,
+    chat_id: i64,
+    user_id: u64,
+    lid: i32,
+    days: &[String],
+    current: &str,
+) -> Option<InlineKeyboardMarkup> {
+    if days.len() < 2 {
+        return None;
+    }
+    let pos = days.iter().position(|d| d == current)?;
+    let mut row = Vec::new();
+    if let Some(prev) = pos.checked_sub(1).and_then(|i| days.get(i)) {
+        row.push(nav_button(
+            &format!("◄ {}", day_label(prev)),
+            &logs_callback_data(ephemeral, chat_id, user_id, lid, prev),
+            false,
+        ));
+    }
+    row.push(nav_button(
+        &day_label(current),
+        &logs_callback_data(ephemeral, chat_id, user_id, lid, current),
+        true,
+    ));
+    if let Some(next) = days.get(pos + 1) {
+        row.push(nav_button(
+            &format!("{} ►", day_label(next)),
+            &logs_callback_data(ephemeral, chat_id, user_id, lid, next),
+            false,
+        ));
+    }
+    Some(InlineKeyboardMarkup {
+        inline_keyboard: vec![row],
+        force_reply: None,
+    })
+}
+
+fn nav_button(label: &str, data: &str, disabled: bool) -> InlineKeyboardButton {
+    let button = InlineKeyboardButton::builder()
+        .text(label)
+        .callback_data(data);
+    if disabled {
+        button.disabled(DisabledButton {}).build()
+    } else {
+        button.build()
+    }
+}
+
+/// Parsed `/logs` day-switch payload (`logs:{d|e}:{chat}:{user}:[{lid}:]{date}`).
+struct LogsNav {
+    ephemeral: bool,
+    chat_id: i64,
+    user_id: u64,
+    lid: i32,
+    date: String,
+}
+
+fn parse_logs_nav(data: &str) -> Option<LogsNav> {
+    let parts: Vec<&str> = data.split(':').collect();
+    if parts.first() != Some(&"logs") {
+        return None;
+    }
+    let (ephemeral, rest) = match parts.get(1) {
+        Some(&"d") => (false, &parts[2..]),
+        Some(&"e") => (true, &parts[2..]),
+        _ => return None,
+    };
+    let (chat, user, lid, date) = match (ephemeral, rest) {
+        (false, [chat, user, date]) => (*chat, *user, 0, *date),
+        (true, [chat, user, lid, date]) => (*chat, *user, lid.parse().ok()?, *date),
+        _ => return None,
+    };
+    if !is_day_suffix(date) {
+        return None;
+    }
+    Some(LogsNav {
+        ephemeral,
+        chat_id: chat.parse().ok()?,
+        user_id: user.parse().ok()?,
+        lid,
+        date: date.to_string(),
+    })
+}
+
+/// Silent acknowledgment of a callback query (dismisses the loading spinner),
+/// with an optional alert toast.
+async fn ack_query(state: &AppState, q: &frankenstein::types::CallbackQuery, toast: Option<&str>) {
+    let base = AnswerCallbackQueryParams::builder().callback_query_id(q.id.clone());
+    let params = match toast {
+        Some(text) => base.text(text).show_alert(true).build(),
+        None => base.build(),
+    };
+    if let Err(e) = state.api.answer_callback_query(&params).await {
+        warn!(error = %e, "answer_callback_query failed");
+    }
+}
+
+/// One rendered log day: HTML body, its date, and all available days for
+/// the switcher.
+struct LogsDay {
+    html: String,
+    date: String,
+    days: Vec<String>,
+}
+
+/// Load and render one log day (`None` = latest). Chat scope filters lines
+/// to one chat in groups; DMs pass `None`.
+async fn load_logs_day(scope: Option<i64>, day: Option<&str>) -> Result<LogsDay, &'static str> {
+    let (dir, prefix) = log_location().ok_or("Файловый лог выключен: задайте LOG_FILE.")?;
+    let files = log_day_files(&dir, &prefix);
+    if files.is_empty() {
+        return Err("Не нашёл файлов лога.");
+    }
+    let days: Vec<String> = files.iter().map(|(d, _)| d.clone()).collect();
+    let (date, path) = match day {
+        None => files.last().cloned().ok_or("Не нашёл файлов лога.")?,
+        Some(wanted) => files
+            .into_iter()
+            .find(|(d, _)| d == wanted)
+            .ok_or("День недоступен.")?,
+    };
+    let content = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|_| "Не смог прочитать файл лога.")?;
+    let tail = tail_log_lines(&content, scope, MAX_LOG_LINES);
+    if tail.is_empty() {
+        return Err("В логе пока пусто.");
+    }
+    let label = format!("{prefix}.{date}");
+    Ok(LogsDay {
+        html: logs_html(&label, &tail),
+        date,
+        days,
+    })
+}
+
 async fn handle_logs(state: &AppState, msg: &Message) -> LogsAnswer {
-    const MAX_LINES: usize = 25;
     const DENIED: &str = "🔒 Нет доступа.";
     let Some(user) = msg.from.as_deref() else {
         return LogsAnswer::Plain(DENIED.into());
@@ -237,37 +498,15 @@ async fn handle_logs(state: &AppState, msg: &Message) -> LogsAnswer {
     if !state.cfg.admin_ids.contains(&user.id) {
         return LogsAnswer::Plain(DENIED.into());
     }
-    let Some(raw) = std::env::var("LOG_FILE")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return LogsAnswer::Plain("Файловый лог выключен: задайте LOG_FILE.".into());
-    };
-    let path = std::path::PathBuf::from(raw);
-    let Some(latest) = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .and_then(|dir| {
-            path.file_name()
-                .map(|prefix| latest_log_file(dir, &prefix.to_string_lossy()))
-        })
-        .flatten()
-    else {
-        return LogsAnswer::Plain("Не нашёл файлов лога.".into());
-    };
-    let Ok(content) = tokio::fs::read_to_string(&latest).await else {
-        return LogsAnswer::Plain("Не смог прочитать файл лога.".into());
-    };
     let scope = is_group(&msg.chat).then_some(msg.chat.id);
-    let tail = tail_log_lines(&content, scope, MAX_LINES);
-    if tail.is_empty() {
-        return LogsAnswer::Plain("В логе пока пусто.".into());
+    match load_logs_day(scope, None).await {
+        Ok(day) => LogsAnswer::Html {
+            text: day.html,
+            date: day.date,
+            days: day.days,
+        },
+        Err(text) => LogsAnswer::Plain(text.into()),
     }
-    let name = latest
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    LogsAnswer::Html(logs_html(&name, &tail))
 }
 
 /// Render the `/logs` answer: file name plus tail lines inside a monospace
@@ -379,12 +618,12 @@ async fn handle_forced(
     };
     let targets = effective_targets(&chat, &user, &state.cfg.enabled_langs);
     match state.engine.analyze_forced(args, Some(&targets)) {
-        Some(correction) => {
+        Some(correction) if !is_source_blocked(&chat, &user, correction.active) => {
             let pair = format!("{}->{}", correction.active, correction.lang);
             record(state, chat_id, &pair, author).await;
             render_reply(&state.cfg.reply_template, &correction.text)
         }
-        None => "🤔 Не смог подобрать раскладку: текст уже выглядит осмысленным.".into(),
+        _ => "🤔 Не смог подобрать раскладку: текст уже выглядит осмысленным.".into(),
     }
 }
 
@@ -485,6 +724,11 @@ pub async fn message(state: &AppState, msg: &Message) {
     let Some(correction) = state.engine.analyze(&text, Some(&targets)) else {
         return;
     };
+    // Blocked source layout: text typed in an excluded language is never a
+    // typo, no matter how confident the ranking is.
+    if is_source_blocked(&settings, &user, correction.active) {
+        return;
+    }
     info!(
         chat = msg.chat.id,
         user = from.id,
@@ -546,17 +790,22 @@ fn corrections_allowed(chat_enabled: bool, user_enabled: bool) -> bool {
 /// Effective correction targets for one author's message. Priority: the
 /// chat's explicit selection wins; otherwise the author's personal
 /// selection (synced from their DM); otherwise the operator default.
-/// Either blocklist (chat or personal) removes a language outright.
+/// The blocklist does NOT filter here — it constrains the detected source
+/// layout instead (see `is_source_blocked`).
 fn effective_targets(chat: &ChatSettings, user: &UserSettings, defaults: &[Lang]) -> Vec<Lang> {
-    let base: &[Lang] = chat
-        .langs
+    chat.langs
         .as_deref()
         .or(user.langs.as_deref())
-        .unwrap_or(defaults);
-    base.iter()
-        .filter(|l| !chat.blocked.contains(l) && !user.blocked.contains(l))
-        .copied()
-        .collect()
+        .unwrap_or(defaults)
+        .to_vec()
+}
+
+/// Whether the layout the text was typed in is excluded: either blocklist
+/// (chat or personal) vetoes corrections *from* that language. Unlike the
+/// target selection, this is a union — one side is enough to leave the text
+/// alone.
+fn is_source_blocked(chat: &ChatSettings, user: &UserSettings, active: Lang) -> bool {
+    chat.blocked.contains(&active) || user.blocked.contains(&active)
 }
 
 async fn record(state: &AppState, chat_id: i64, pair: &str, author: Option<(u64, String)>) {
@@ -1051,14 +1300,97 @@ fn parse_mute_data(data: &str) -> Option<(i64, u64, Option<i32>)> {
     Some((chat_id, user_id, ephemeral_id))
 }
 
-/// Route callback queries: the mute button on replacement-mode notifications
+/// Route callback queries: the mute button, the `/logs` day switcher,
 /// vs. the settings menu.
 pub async fn callback(state: &AppState, q: &frankenstein::types::CallbackQuery) {
     match q.data.as_deref() {
         Some(data) if data.starts_with("mute:") => {
             mute_replacement_callback(state, q).await;
         }
+        Some(data) if data.starts_with("logs:") => {
+            logs_callback(state, q).await;
+        }
         _ => super::settings::settings_callback(state, q).await,
+    }
+}
+
+/// Day switch on a `/logs` answer: re-render the chosen day in place —
+/// `editMessageText` in DMs (message id comes from the query itself),
+/// `editEphemeralMessageText` in groups (ephemeral id rides in the payload,
+/// since the query may not carry the message).
+async fn logs_callback(state: &AppState, q: &frankenstein::types::CallbackQuery) {
+    let Some(nav) = q.data.as_deref().and_then(parse_logs_nav) else {
+        ack_query(state, q, None).await;
+        return;
+    };
+    // Buttons belong to the invoker, and the log is owner-only anyway.
+    if q.from.id != nav.user_id || !state.cfg.admin_ids.contains(&q.from.id) {
+        warn!(user_id = q.from.id, "foreign logs button press");
+        ack_query(state, q, None).await;
+        return;
+    }
+    let day = match load_logs_day(nav.ephemeral.then_some(nav.chat_id), Some(&nav.date)).await {
+        Ok(day) => day,
+        Err(toast) => {
+            ack_query(state, q, Some(toast)).await;
+            return;
+        }
+    };
+    let keyboard = logs_keyboard(
+        nav.ephemeral,
+        nav.chat_id,
+        nav.user_id,
+        nav.lid,
+        &day.days,
+        &day.date,
+    );
+    if nav.ephemeral {
+        let params = EditEphemeralMessageTextParams::builder()
+            .chat_id(nav.chat_id)
+            .receiver_user_id(nav.user_id)
+            .ephemeral_message_id(nav.lid)
+            .text(day.html)
+            .parse_mode(ParseMode::Html)
+            .maybe_reply_markup(keyboard)
+            .build();
+        if let Err(e) = send_with_retry("edit ephemeral logs", || {
+            state.api.edit_ephemeral_message_text(&params)
+        })
+        .await
+        {
+            warn!(error = %e, "failed to switch logs day");
+            ack_query(state, q, Some("Не удалось обновить.")).await;
+            return;
+        }
+    } else {
+        let Some((chat_id, message_id)) = query_message_target(q) else {
+            ack_query(state, q, None).await;
+            return;
+        };
+        let params = EditMessageTextParams::builder()
+            .chat_id(chat_id)
+            .message_id(message_id)
+            .text(day.html)
+            .parse_mode(ParseMode::Html)
+            .maybe_reply_markup(keyboard)
+            .build();
+        if let Err(e) = send_with_retry("edit logs", || state.api.edit_message_text(&params)).await
+        {
+            warn!(error = %e, "failed to switch logs day");
+            ack_query(state, q, Some("Не удалось обновить.")).await;
+            return;
+        }
+    }
+    ack_query(state, q, None).await;
+}
+
+/// (chat, message) the query was attached to, if it was a regular message.
+fn query_message_target(q: &frankenstein::types::CallbackQuery) -> Option<(i64, i32)> {
+    match q.message.as_ref()? {
+        frankenstein::types::MaybeInaccessibleMessage::Message(m) => {
+            Some((m.chat.id, m.message_id))
+        }
+        _ => None,
     }
 }
 
@@ -1295,65 +1627,94 @@ mod tests {
         )
         .await;
 
-        let bodies = bodies.lock().unwrap();
-        assert_eq!(bodies.len(), 5, "{bodies:?}");
+        let calls = bodies.clone();
+        // Snapshot instead of a held guard: nothing may live across awaits.
+        let snapshot: Vec<serde_json::Value> = calls.lock().unwrap().clone();
+        assert_eq!(snapshot.len(), 5, "{snapshot:?}");
 
         // DM answer: HTML, no ephemeral wrapper.
-        assert_eq!(bodies[0]["parse_mode"], "HTML", "{bodies:?}");
-        let dm_text = bodies[0]["text"].as_str().expect("text is a string");
+        assert_eq!(snapshot[0]["parse_mode"], "HTML", "{snapshot:?}");
+        let dm_text = snapshot[0]["text"].as_str().expect("text is a string");
         assert!(dm_text.contains("<pre>"), "{dm_text}");
         assert!(
-            bodies[0].get("ephemeral_message_parameters").is_none(),
-            "{bodies:?}"
+            snapshot[0].get("ephemeral_message_parameters").is_none(),
+            "{snapshot:?}"
         );
 
         // Group answer: HTML inside the ephemeral wrapper, scoped to the user
         // and to this chat's lines only.
-        assert_eq!(bodies[1]["parse_mode"], "HTML", "{bodies:?}");
+        assert_eq!(snapshot[1]["parse_mode"], "HTML", "{snapshot:?}");
         assert_eq!(
-            bodies[1]["ephemeral_message_parameters"]["receiver_user_id"], 7,
-            "{bodies:?}"
+            snapshot[1]["ephemeral_message_parameters"]["receiver_user_id"], 7,
+            "{snapshot:?}"
         );
-        let group_text = bodies[1]["text"].as_str().expect("text is a string");
+        let group_text = snapshot[1]["text"].as_str().expect("text is a string");
         assert!(group_text.contains("21:12:38"), "{group_text}");
         assert!(!group_text.contains("21:13:00"), "{group_text}");
         assert!(!group_text.contains("2026-10-05T"), "{group_text}");
         assert!(
-            bodies[1].get("reply_markup").is_none(),
-            "logs carry no buttons: {bodies:?}"
+            snapshot[1].get("reply_markup").is_none(),
+            "logs carry no buttons: {snapshot:?}"
         );
 
         // /l answer: ephemeral, HTML-free plain text, and no keyboard at all.
         assert!(
-            bodies[2]["ephemeral_message_parameters"]["receiver_user_id"] == 7,
-            "{bodies:?}"
+            snapshot[2]["ephemeral_message_parameters"]["receiver_user_id"] == 7,
+            "{snapshot:?}"
         );
         assert!(
-            bodies[2].get("reply_markup").is_none(),
-            "mute button leaked onto /l: {bodies:?}"
+            snapshot[2].get("reply_markup").is_none(),
+            "mute button leaked onto /l: {snapshot:?}"
         );
 
         // DM auto-translation: plain reply with the forced (/l-equivalent)
         // translation, no command involved.
         assert!(
-            bodies[3].get("parse_mode").is_none(),
-            "plain translation needs no parse mode: {bodies:?}"
+            snapshot[3].get("parse_mode").is_none(),
+            "plain translation needs no parse mode: {snapshot:?}"
         );
-        let dm_auto = bodies[3]["text"].as_str().expect("text is a string");
+        let dm_auto = snapshot[3]["text"].as_str().expect("text is a string");
         assert!(dm_auto.contains("я заметил"), "{dm_auto}");
 
         // Stranger gets nothing but a denial, sent as a plain message.
         assert!(
-            bodies[4].get("parse_mode").is_none(),
-            "denial needs no parse mode: {bodies:?}"
+            snapshot[4].get("parse_mode").is_none(),
+            "denial needs no parse mode: {snapshot:?}"
         );
         assert!(
-            bodies[4].get("ephemeral_message_parameters").is_none(),
-            "{bodies:?}"
+            snapshot[4].get("ephemeral_message_parameters").is_none(),
+            "{snapshot:?}"
         );
-        let denied = bodies[4]["text"].as_str().expect("text is a string");
+        let denied = snapshot[4]["text"].as_str().expect("text is a string");
         assert!(denied.contains("Нет доступа"), "{denied}");
         assert!(!denied.contains("<pre>"), "{denied}");
+
+        // Blocked source layout: "ріба" is Russian typed in the Ukrainian
+        // layout (ы→і), so it must translate to "рыба" unblocked (proving
+        // the sample is alive) and stay silent once Ukrainian is excluded.
+        state
+            .storage
+            .set_replace_messages(-2001, false)
+            .await
+            .unwrap();
+        let text = "ріба";
+        let before = calls.lock().unwrap().len();
+        message(&state, &incoming(-2001, ChatType::Supergroup, 7, text)).await;
+        let snap: Vec<serde_json::Value> = calls.lock().unwrap().clone();
+        assert_eq!(snap.len(), before + 1, "sample must fire: {snap:?}");
+        let fired = snap
+            .last()
+            .and_then(|v| v["text"].as_str())
+            .unwrap_or_default();
+        assert!(fired.contains("рыба"), "uk->ru expected: {fired}");
+        state.storage.set_blocked(-2001, &[Lang::Uk]).await.unwrap();
+        message(&state, &incoming(-2001, ChatType::Supergroup, 7, text)).await;
+        let snap: Vec<serde_json::Value> = calls.lock().unwrap().clone();
+        assert_eq!(
+            snap.len(),
+            before + 1,
+            "blocked source must not fire: {snap:?}"
+        );
     }
 
     #[test]
@@ -1384,6 +1745,99 @@ mod tests {
         assert!(html.ends_with("</pre>"), "{html}");
         assert!(html.contains("21:12:38  a&lt;b"), "{html}");
         assert!(!html.contains("2026-10-05T"), "{html}");
+    }
+
+    #[test]
+    fn day_suffix_and_label() {
+        assert!(is_day_suffix("2026-10-07"));
+        assert!(!is_day_suffix("2026-10-7"));
+        assert!(!is_day_suffix("keyread.log"));
+        // Shape only: impossible dates pass here, day_label rejects them.
+        assert!(is_day_suffix("2026-13-40"));
+        assert_eq!(day_label("2026-10-07"), "7 окт");
+        assert_eq!(day_label("2026-01-01"), "1 янв");
+        assert_eq!(day_label("2026-05-23"), "23 мая");
+        assert_eq!(day_label("2026-13-40"), "2026-13-40");
+        assert_eq!(day_label("garbage"), "garbage");
+    }
+
+    #[test]
+    fn logs_keyboard_links_neighbors_and_disables_current() {
+        let days = vec![
+            "2026-10-04".to_string(),
+            "2026-10-05".to_string(),
+            "2026-10-06".to_string(),
+        ];
+        let kb = logs_keyboard(false, 7, 7, 0, &days, "2026-10-05").unwrap();
+        let row = &kb.inline_keyboard[0];
+        assert_eq!(row.len(), 3);
+        assert_eq!(
+            row[0].callback_data.as_deref(),
+            Some("logs:d:7:7:2026-10-04")
+        );
+        assert!(row[0].disabled.is_none());
+        assert!(row[1].disabled.is_some(), "current day is disabled");
+        assert_eq!(
+            row[2].callback_data.as_deref(),
+            Some("logs:d:7:7:2026-10-06")
+        );
+        // Edges have no outer neighbor; a single day has no keyboard.
+        let first = logs_keyboard(false, 7, 7, 0, &days, "2026-10-04").unwrap();
+        assert_eq!(first.inline_keyboard[0].len(), 2);
+        let last = logs_keyboard(true, -1001, 7, 9, &days, "2026-10-06").unwrap();
+        let row = &last.inline_keyboard[0];
+        assert_eq!(row.len(), 2);
+        assert_eq!(
+            row[0].callback_data.as_deref(),
+            Some("logs:e:-1001:7:9:2026-10-05")
+        );
+        assert!(logs_keyboard(false, 7, 7, 0, &days[..1], "2026-10-04").is_none());
+        assert!(logs_keyboard(false, 7, 7, 0, &days, "2026-10-09").is_none());
+    }
+
+    #[test]
+    fn parse_logs_nav_roundtrips_and_rejects_garbage() {
+        let nav = parse_logs_nav("logs:d:7:7:2026-10-04").unwrap();
+        assert!(!nav.ephemeral);
+        assert_eq!((nav.chat_id, nav.user_id, nav.lid), (7, 7, 0));
+        assert_eq!(nav.date, "2026-10-04");
+        let nav = parse_logs_nav("logs:e:-1001:7:9:2026-10-04").unwrap();
+        assert!(nav.ephemeral);
+        assert_eq!((nav.chat_id, nav.user_id, nav.lid), (-1001, 7, 9));
+        assert!(parse_logs_nav("logs:x:7:7:2026-10-04").is_none());
+        assert!(parse_logs_nav("logs:d:7:7:../evil").is_none());
+        assert!(parse_logs_nav("logs:d:7:7").is_none());
+        assert!(parse_logs_nav("logs:e:7:7:not-a-date").is_none());
+        assert!(parse_logs_nav("logs:e:7:7:abc:2026-10-04").is_none());
+        assert!(parse_logs_nav("mute:-1001:42").is_none());
+    }
+
+    #[test]
+    fn log_day_files_lists_dated_only_oldest_first() {
+        let dir = std::env::temp_dir().join(format!(
+            "keyread-days-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "keyread.log.2026-10-06",
+            "keyread.log",
+            "other.log.2026-10-05",
+            "keyread.log.2026-10-04",
+        ] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let days = log_day_files(&dir, "keyread.log");
+        assert_eq!(
+            days.iter().map(|(d, _)| d.as_str()).collect::<Vec<_>>(),
+            vec!["2026-10-04", "2026-10-06"]
+        );
+        assert!(days.iter().all(|(_, p)| p.is_file()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn chat_with(langs: Option<Vec<Lang>>, blocked: Vec<Lang>) -> ChatSettings {
@@ -1445,49 +1899,44 @@ mod tests {
     }
 
     #[test]
-    fn effective_targets_unions_blocklists() {
+    fn effective_targets_ignores_blocklists() {
         let defaults = vec![Lang::En, Lang::Ru, Lang::Uk];
-        // Either side can veto a language.
+        // Blocked languages stay valid targets: the blocklist constrains the
+        // detected source layout, not the intended language.
         assert_eq!(
             effective_targets(
                 &chat_with(None, vec![Lang::Ru]),
                 &user_with(None, vec![Lang::Uk]),
                 &defaults,
             ),
-            vec![Lang::En]
-        );
-        // Blocking everything disables corrections.
-        assert_eq!(
-            effective_targets(
-                &chat_with(None, vec![]),
-                &user_with(None, defaults.clone()),
-                &defaults,
-            ),
-            Vec::<Lang>::new()
+            defaults
         );
     }
 
     #[test]
-    fn blocked_language_stays_off_for_its_owner_in_groups() {
-        let defaults = vec![Lang::En, Lang::Ru, Lang::Uk];
-        // Personally blocked but chat-targeted: still off for the author.
-        assert_eq!(
-            effective_targets(
-                &chat_with(Some(vec![Lang::Ru, Lang::Uk]), vec![]),
-                &user_with(None, vec![Lang::Uk]),
-                &defaults,
-            ),
-            vec![Lang::Ru]
-        );
-        // Personally targeted but chat-blocked: off for everyone there.
-        assert_eq!(
-            effective_targets(
-                &chat_with(None, vec![Lang::Uk]),
-                &user_with(Some(vec![Lang::Uk]), vec![]),
-                &defaults,
-            ),
-            Vec::<Lang>::new()
-        );
+    fn source_block_comes_from_either_side() {
+        // Either blocklist vetoes corrections *from* that language.
+        assert!(is_source_blocked(
+            &chat_with(None, vec![Lang::Uk]),
+            &user_with(None, vec![]),
+            Lang::Uk
+        ));
+        assert!(is_source_blocked(
+            &chat_with(None, vec![]),
+            &user_with(None, vec![Lang::Uk]),
+            Lang::Uk
+        ));
+        // Other languages are unaffected.
+        assert!(!is_source_blocked(
+            &chat_with(None, vec![Lang::Uk]),
+            &user_with(None, vec![Lang::Uk]),
+            Lang::Ru
+        ));
+        assert!(!is_source_blocked(
+            &chat_with(None, vec![]),
+            &user_with(None, vec![]),
+            Lang::Uk
+        ));
     }
 
     #[test]
