@@ -80,6 +80,9 @@ struct PairEval {
     dict_hits: usize,
     best_hit_len: usize,
     real_hits: usize,
+    /// Longest real converted word: micro-tokens ("d", "nn") must not
+    /// satisfy the categorical criterion on their own.
+    real_len: usize,
     all_real: bool,
 }
 
@@ -257,7 +260,10 @@ impl Engine {
                 // 2. categorical: the relayout turns EVERY word into a real
                 //    word of the target language while the original was real
                 //    nowhere — real-word evidence outweighs the continuous
-                //    scores, so no threshold on Δ here.
+                //    scores, so no threshold on Δ here. The real words must
+                //    carry weight (longest >= 4): micro-tokens like "d", "nn"
+                //    are real in every dictionary yet prove nothing
+                //    ("в тт" must not become "d nn").
                 //
                 // Both require no net destruction of real words: a single
                 // medium dictionary hit (e.g. a Ukrainian cognate inside
@@ -268,7 +274,7 @@ impl Engine {
                     && (ev.dict_hits >= self.cfg.min_dict_hits
                         || ev.best_hit_len >= self.cfg.single_hit_min_len)
                     && real_gain >= 0;
-                let categorical = ev.all_real && real_gain >= 1;
+                let categorical = ev.all_real && real_gain >= 1 && ev.real_len >= 4;
                 if !confident && !categorical {
                     continue;
                 }
@@ -395,6 +401,7 @@ impl Engine {
         let mut dict_hits = 0usize;
         let mut best_hit_len = 0usize;
         let mut real_hits = 0usize;
+        let mut real_len = 0usize;
         let mut converted_total = 0usize;
         let mut converted_real = 0usize;
         let mut changed_any = false;
@@ -426,6 +433,7 @@ impl Engine {
             if target.real {
                 real_hits += 1;
                 converted_real += 1;
+                real_len = real_len.max(target.len);
             }
         }
         let all_real = converted_total > 0 && converted_real == converted_total;
@@ -434,6 +442,7 @@ impl Engine {
             dict_hits,
             best_hit_len,
             real_hits,
+            real_len,
             all_real,
         })
     }
@@ -845,6 +854,7 @@ mod tests {
         let e = engine();
         for text in [
             "z pfvtnbk",
+            "в тт",
             "ghbdtn",
             "руддщ",
             "руддщ цщкдв",
@@ -995,6 +1005,15 @@ mod tests {
     fn ukrainian_text_is_not_corrected_to_ru() {
         assert_eq!(detect("привіт, як справи?"), None);
         assert_eq!(detect("дякую за допомогу"), None);
+    }
+
+    #[test]
+    fn micro_text_of_tiny_real_words_is_untouched() {
+        // "в тт" (TikTok): the relayout ("d nn") consists only of
+        // micro-tokens that count as "real" everywhere — that alone must
+        // not satisfy the categorical criterion.
+        assert_eq!(detect("в тт"), None);
+        assert_eq!(detect("в тг"), None);
     }
 
     #[test]
