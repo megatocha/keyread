@@ -9,7 +9,7 @@
 //!
 //! The `changed` set contains only tokens the pair actually re-maps, which
 //! uniformly handles whole-message slips and mixed texts such as
-//! "я z pfvtnbk" — words already typed in the right script cancel out on both
+//! "я z pfvtnbk", words already typed in the right script cancel out on both
 //! sides of Δ. A hypothesis wins only if Δ exceeds the confidence threshold
 //! AND hard gates pass (enough dictionary hits), which protects against
 //! names, abbreviations and single-letter noise.
@@ -87,8 +87,8 @@ struct PairEval {
 }
 
 impl Prepared {
-    /// Whether the active layout of `pair` can type the entire message —
-    /// such hypotheses explain every word without assuming the user
+    /// Whether the active layout of `pair` can type the entire message.
+    /// Such hypotheses explain every word without assuming the user
     /// switched layouts mid-message.
     fn fully_typeable_by(&self, pair: &PairMap) -> bool {
         self.tokens.iter().all(|t| t.typeable_by(pair))
@@ -149,7 +149,7 @@ struct Token {
     /// Lowercased token text (letters and internal apostrophes only).
     lower: String,
     script: Script,
-    /// Token contains digits or several scripts — excluded from scoring.
+    /// Token contains digits or several scripts, excluded from scoring.
     neutral: bool,
 }
 
@@ -259,7 +259,7 @@ impl Engine {
                 // 1. confident likelihood gain with exact-dictionary support;
                 // 2. categorical: the relayout turns EVERY word into a real
                 //    word of the target language while the original was real
-                //    nowhere — real-word evidence outweighs the continuous
+                //    nowhere: real-word evidence outweighs the continuous
                 //    scores, so no threshold on Δ here. The real words must
                 //    carry weight (longest >= 4): micro-tokens like "d", "nn"
                 //    are real in every dictionary yet prove nothing
@@ -279,7 +279,7 @@ impl Engine {
                     continue;
                 }
                 // Ranking: likelihood gain, minus the source-layout prior,
-                // plus a bonus per net real word gained — real-word evidence
+                // plus a bonus per net real word gained: real-word evidence
                 // is what separates competing hypotheses ("даун ебаный" from
                 // French gibberish).
                 let effective =
@@ -409,7 +409,7 @@ impl Engine {
         for (i, &idx) in prepared.scoreable_idx.iter().enumerate() {
             let token = &prepared.tokens[idx];
             // Words containing chars this layout cannot type (e.g. 'ü' on a
-            // US keyboard) are not explained by this hypothesis — skip them;
+            // US keyboard) are not explained by this hypothesis, so skip them;
             // full-coverage hypotheses are preferred at the decision stage.
             if !token.typeable_by(pair) {
                 continue;
@@ -418,7 +418,7 @@ impl Engine {
                 continue;
             };
             changed_any = true;
-            // NB: the cache key must include the active layout — different
+            // NB: the cache key must include the active layout: different
             // active layouts produce different conversions for the same
             // intended language ("nt,y": en->ru gives "тебн", de->ru "тебя").
             let target = *memo
@@ -463,8 +463,8 @@ impl Engine {
         changed.then_some(converted)
     }
 
-    /// Assemble the corrected message: full layout remap of the text, plus —
-    /// in the forced `/l` mode only — a spell pass that fixes typos made on
+    /// Assemble the corrected message: full layout remap of the text, plus
+    /// in forced `/l` mode only, a spell pass that fixes typos made on
     /// top of the wrong layout (real words are never rewritten).
     fn build_output(&self, pair: &PairMap, text: &str, allow_substitution: bool) -> String {
         let converted = pair.convert_text(text);
@@ -551,7 +551,7 @@ impl Engine {
         if text.starts_with('/') {
             return false; // commands
         }
-        // URLs, e-mails, mentions, code fragments — intentional text.
+        // URLs, e-mails, mentions, code fragments: intentional text.
         if text.contains("://")
             || text.contains("www.")
             || text.contains("t.me")
@@ -682,7 +682,7 @@ fn restore_case(orig: &str, replacement: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Building the engine loads all 8 dictionaries — do it once.
+    /// Building the engine loads all 8 dictionaries, so do it once.
     fn engine() -> &'static Engine {
         static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
         ENGINE.get_or_init(|| Engine::new(DetectionConfig::default(), ALL_LANGS.to_vec()))
@@ -722,7 +722,7 @@ mod tests {
         assert_eq!(intersect_targets(Some(&[]), &defaults), Vec::<Lang>::new());
     }
 
-    // ---------- positives ----------
+    // Positives.
 
     #[test]
     fn classic_ru_slip() {
@@ -751,7 +751,7 @@ mod tests {
 
     #[test]
     fn ru_to_en_with_vowel_ending() {
-        // "руддо" converts to "hellj" — one edit from "hello". Automatic
+        // "руддо" converts to "hellj": one edit from "hello". Automatic
         // detection is exact-only (precision first), so it does not fire;
         // the forced /l path still resolves it.
         assert_eq!(detect("руддо"), None);
@@ -983,7 +983,7 @@ mod tests {
         }
     }
 
-    // ---------- negatives ----------
+    // Negatives.
 
     #[test]
     fn normal_text_is_untouched() {
@@ -1010,7 +1010,7 @@ mod tests {
     #[test]
     fn micro_text_of_tiny_real_words_is_untouched() {
         // "в тт" (TikTok): the relayout ("d nn") consists only of
-        // micro-tokens that count as "real" everywhere — that alone must
+        // micro-tokens that count as "real" everywhere, so that alone must
         // not satisfy the categorical criterion.
         assert_eq!(detect("в тт"), None);
         assert_eq!(detect("в тг"), None);
@@ -1046,7 +1046,7 @@ mod tests {
 
     #[test]
     fn overly_long_messages_are_skipped() {
-        // A wall of text is intentional content, not a layout slip — even if
+        // A wall of text is intentional content, not a layout slip, even if
         // its beginning looks like one.
         let long = "руддщ ".repeat(300);
         assert_eq!(detect(long.trim()), None);
@@ -1060,7 +1060,7 @@ mod tests {
         assert_eq!(detect("on"), None);
     }
 
-    // ---------- tokenizer ----------
+    // Tokenizer.
 
     #[test]
     fn tokenizer_basics() {

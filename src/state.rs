@@ -17,7 +17,7 @@ pub struct Inner {
     pub cfg: Config,
     /// Telegram API client (frankenstein, Bot API 10.3).
     pub api: Bot,
-    /// The bot's own @username, from `getMe` — used to filter out commands
+    /// The bot's own @username, from `getMe`, used to filter out commands
     /// addressed to other bots ("/cmd@other_bot").
     pub bot_username: Option<String>,
     pub engine: Engine,

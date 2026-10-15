@@ -59,7 +59,7 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
     let answer = match cmd {
         Command::Start | Command::Help => Ok(help_text()),
         Command::On | Command::Off => {
-            // /on and /off change chat settings — administrators only.
+            // /on and /off change chat settings, administrators only.
             if !can_change_settings(state, msg).await {
                 Ok("⚠️ Настройки может изменить только администратор.".into())
             } else {
@@ -68,7 +68,7 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
                     Ok(()) => Ok(if on {
                         "✅ Включено: буду подсказывать переводы раскладки в этом чате.".into()
                     } else {
-                        "🔕 Выключено: больше не пишу в этом чате (/on — вернуть).".into()
+                        "🔕 Выключено: больше не пишу в этом чате (/on чтобы вернуть).".into()
                     }),
                     Err(e) => {
                         warn!(error = %e, "set_enabled failed");
@@ -81,7 +81,7 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
             let text = match handle_l(state, msg, args.trim()).await {
                 Ok(text) | Err(text) => text,
             };
-            // In groups the /l answer is ephemeral — visible only to the
+            // In groups the /l answer is ephemeral, visible only to the
             // invoker, so manual lookups don't spam the chat. No keyboard:
             // the mute button belongs to replacement-mode notices only
             // (see send_ephemeral), not to translations.
@@ -212,8 +212,8 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
     }
 }
 
-/// `/l` manual translation: text after the command, or — when the command is
-/// a reply — the replied-to message.
+/// `/l` manual translation: text after the command, or (when the command is
+/// a reply) the replied-to message.
 async fn handle_l(state: &AppState, msg: &Message, args: &str) -> Result<String, String> {
     let author = msg.from.as_deref().map(|u| (u.id, full_name(u)));
     if !args.is_empty() {
@@ -350,7 +350,7 @@ fn logs_callback_data(ephemeral: bool, chat_id: i64, user_id: u64, lid: i32, dat
 }
 
 /// Day-switch row for `/logs`: previous/next day around the current one.
-/// The current day needs no button — it is already shown in the header.
+/// The current day needs no button, it is already shown in the header.
 /// None when there is a single day.
 fn logs_keyboard(
     ephemeral: bool,
@@ -503,7 +503,7 @@ async fn handle_logs(state: &AppState, msg: &Message) -> LogsAnswer {
 /// Render the `/logs` answer: file name plus tail lines inside a monospace
 /// block, truncated to the reply budget. Content is HTML-escaped so the
 /// `<pre>` wrapper always parses. Leading RFC3339 timestamps are shortened
-/// to `HH:MM:SS` — the file already covers a single day (see its name).
+/// to `HH:MM:SS`: the file already covers a single day (see its name).
 fn logs_html(file_name: &str, tail: &[&str]) -> String {
     let lines: Vec<String> = tail.iter().map(|l| short_log_time(l)).collect();
     let mut body = format!("📄 {file_name}\n{}", lines.join("\n"));
@@ -527,7 +527,7 @@ fn short_log_time(line: &str) -> String {
 }
 
 /// Extract `HH:MM:SS` from `YYYY-MM-DDTHH:MM:SS[.frac][Z|±hh:mm]`.
-/// Shape-checked only (digits and separators in the right places) — this is
+/// Shape-checked only (digits and separators in the right places), this is
 /// display-only, so no calendar validation.
 fn parse_rfc3339_hms(s: &str) -> Option<String> {
     let (date, time) = s.split_once('T')?;
@@ -620,7 +620,7 @@ async fn handle_forced(
 
 /// Private-chat handling: every user message is a translation request, so it
 /// runs the forced (`/l`-equivalent) ranking without confidence gates or
-/// master switches — target and blocked languages still apply, exactly like
+/// master switches. Target and blocked languages still apply, exactly like
 /// `/l`. Stats are recorded by `handle_forced` on success.
 async fn direct_message(state: &AppState, msg: &Message, from: &User, text: &str) {
     if text.trim().is_empty() {
@@ -637,7 +637,7 @@ async fn direct_message(state: &AppState, msg: &Message, from: &User, text: &str
 pub async fn message(state: &AppState, msg: &Message) {
     state.metrics.messages_seen.fetch_add(1, Ordering::Relaxed);
     // Service message about newcomers: greet each of them ephemerally.
-    // Runs before every early return below — join notices carry no text.
+    // Runs before every early return below: join notices carry no text.
     if let Some(joiners) = msg.new_chat_members.as_deref() {
         welcome_joiners(state, msg.chat.id, is_group(&msg.chat), joiners).await;
     }
@@ -661,7 +661,7 @@ pub async fn message(state: &AppState, msg: &Message) {
         return;
     }
 
-    // Private chat: no crowd to filter — any message from the user is a
+    // Private chat: no crowd to filter, any message from the user is a
     // translation request, so it goes through the forced (/l-equivalent)
     // path instead of the confidence-gated group detection below.
     if is_private(&msg.chat) {
@@ -771,7 +771,7 @@ fn is_private(chat: &Chat) -> bool {
 }
 
 /// Whether automatic corrections may fire for one author's message: the
-/// chat master switch AND the author's personal switch. In other words —
+/// chat master switch AND the author's personal switch. In other words,
 /// personal OFF disables corrections for that author in every chat, and
 /// chat OFF disables them for everyone in that chat.
 fn corrections_allowed(chat_enabled: bool, user_enabled: bool) -> bool {
@@ -781,7 +781,7 @@ fn corrections_allowed(chat_enabled: bool, user_enabled: bool) -> bool {
 /// Effective correction targets for one author's message. Priority: the
 /// chat's explicit selection wins; otherwise the author's personal
 /// selection (synced from their DM); otherwise the operator default.
-/// The blocklist does NOT filter here — it constrains the detected source
+/// The blocklist does NOT filter here: it constrains the detected source
 /// layout instead (see `is_source_blocked`).
 fn effective_targets(chat: &ChatSettings, user: &UserSettings, defaults: &[Lang]) -> Vec<Lang> {
     chat.langs
@@ -793,7 +793,7 @@ fn effective_targets(chat: &ChatSettings, user: &UserSettings, defaults: &[Lang]
 
 /// Whether the layout the text was typed in is excluded: either blocklist
 /// (chat or personal) vetoes corrections *from* that language. Unlike the
-/// target selection, this is a union — one side is enough to leave the text
+/// target selection, this is a union: one side is enough to leave the text
 /// alone.
 fn is_source_blocked(chat: &ChatSettings, user: &UserSettings, active: Lang) -> bool {
     chat.blocked.contains(&active) || user.blocked.contains(&active)
@@ -927,7 +927,7 @@ fn has_noisy_spans(entities: Option<&[MessageEntity]>) -> bool {
 
 /// Replace code/link spans with spaces. Telegram entity offsets are in
 /// UTF-16 code units, so chars outside the Basic Multilingual Plane (emoji)
-/// count double — naive char counting would shift every span after them.
+/// count double, so naive char counting would shift every span after them.
 fn mask_noisy_spans(text: &str, entities: Option<&[MessageEntity]>) -> String {
     // UTF-16 offset of each char boundary.
     let mut bounds: Vec<u32> = Vec::with_capacity(text.len() + 1);
@@ -1091,19 +1091,64 @@ async fn copy_with_translation(
 }
 
 /// The private (visible only to the author) notification about replacement
-/// mode, with a "don't notify again" button — an ephemeral group message
-/// (Bot API 10.3). Returns the assigned ephemeral message id, if any, so the
-/// mute callback can delete this exact message.
+/// mode, with a "don't notify again" button: an ephemeral group message
+/// (Bot API 10.3).
 async fn send_replacement_notification(state: &AppState, chat_id: i64, user_id: u64) {
     let text = "В этом чате включен режим перевода с заменой сообщений. \
                 Это значит, что ваше сообщение удалено, но переведено ботом. \
                 Администратор чата может отключить эту функцию в настройках.";
-    let ephemeral_id = send_ephemeral(state, chat_id, user_id, text).await;
-    let Ok(ephemeral_id) = ephemeral_id else {
-        return;
-    };
+    if let Err(e) = send_ephemeral(state, chat_id, user_id, text).await {
+        warn!(error = %e, "failed to send replacement notification");
+    }
+}
+
+/// Ephemeral warning shown only to the author when the message could not be
+/// deleted (the bot is missing admin/delete rights).
+async fn send_delete_failed_notice(state: &AppState, chat_id: i64, user_id: u64) {
+    let text = "⚠️ Включен режим замены, но я не могу удалять сообщения: \
+                сделайте меня администратором с правом удаления \
+                или отключите замену в /settings.";
+    if let Err(e) = send_ephemeral(state, chat_id, user_id, text).await {
+        warn!(error = %e, "failed to send ephemeral notice");
+    }
+}
+
+/// Send a replacement-mode notice: an ephemeral group message (visible only
+/// to `user_id`) with a "don't notify again" mute button. For other
+/// ephemeral answers (like `/l` translations) use `post_ephemeral` directly,
+/// they must not carry the mute button. Returns the assigned ephemeral
+/// message id, if Telegram reported one.
+///
+/// The button is first sent with a placeholder payload, then patched to
+/// carry the ephemeral id needed for `deleteEphemeralMessage`, so every
+/// caller (replacement notices and delete-failed warnings alike) gets a
+/// deletable button. If the patch fails the button still mutes (the old
+/// 3-part payload is accepted); the mute callback additionally falls back
+/// to the query's own message id (see `query_ephemeral_id`).
+async fn send_ephemeral(
+    state: &AppState,
+    chat_id: i64,
+    user_id: u64,
+    text: &str,
+) -> Result<Option<i32>, frankenstein::Error> {
+    let button = InlineKeyboardButton::builder()
+        .text("Не уведомлять снова")
+        .callback_data(format!("mute:{chat_id}:{user_id}"))
+        .build();
+    let ephemeral_id = post_ephemeral(
+        state,
+        chat_id,
+        user_id,
+        text,
+        Some(ReplyMarkup::InlineKeyboardMarkup(InlineKeyboardMarkup {
+            inline_keyboard: vec![vec![button]],
+            force_reply: None,
+        })),
+        None,
+    )
+    .await?;
     let Some(ephemeral_id) = ephemeral_id else {
-        return;
+        return Ok(None);
     };
     // Patch the button so the callback carries the ephemeral id needed for
     // `deleteEphemeralMessage`.
@@ -1127,46 +1172,7 @@ async fn send_replacement_notification(state: &AppState, chat_id: i64, user_id: 
     {
         warn!(error = %e, "failed to patch mute button");
     }
-}
-
-/// Ephemeral warning shown only to the author when the message could not be
-/// deleted (the bot is missing admin/delete rights).
-async fn send_delete_failed_notice(state: &AppState, chat_id: i64, user_id: u64) {
-    let text = "⚠️ Включен режим замены, но я не могу удалять сообщения: \
-                сделайте меня администратором с правом удаления — \
-                или отключите замену в /settings.";
-    if let Err(e) = send_ephemeral(state, chat_id, user_id, text).await {
-        warn!(error = %e, "failed to send ephemeral notice");
-    }
-}
-
-/// Send a replacement-mode notice: an ephemeral group message (visible only
-/// to `user_id`) with a "don't notify again" mute button. For other
-/// ephemeral answers (like `/l` translations) use `post_ephemeral` directly
-/// — they must not carry the mute button. Returns the assigned ephemeral
-/// message id, if Telegram reported one.
-async fn send_ephemeral(
-    state: &AppState,
-    chat_id: i64,
-    user_id: u64,
-    text: &str,
-) -> Result<Option<i32>, frankenstein::Error> {
-    let button = InlineKeyboardButton::builder()
-        .text("Не уведомлять снова")
-        .callback_data(format!("mute:{chat_id}:{user_id}"))
-        .build();
-    post_ephemeral(
-        state,
-        chat_id,
-        user_id,
-        text,
-        Some(ReplyMarkup::InlineKeyboardMarkup(InlineKeyboardMarkup {
-            inline_keyboard: vec![vec![button]],
-            force_reply: None,
-        })),
-        None,
-    )
-    .await
+    Ok(Some(ephemeral_id))
 }
 
 /// Post an ephemeral group message (visible only to `user_id`), with an
@@ -1312,7 +1318,7 @@ fn is_not_modified(e: &frankenstein::Error) -> bool {
     e.to_string().contains("message is not modified")
 }
 
-/// Day switch on a `/logs` answer: re-render the chosen day in place —
+/// Day switch on a `/logs` answer: re-render the chosen day in place.
 /// `editMessageText` in DMs (message id comes from the query itself),
 /// `editEphemeralMessageText` in groups (ephemeral id rides in the payload,
 /// since the query may not carry the message).
@@ -1396,14 +1402,31 @@ fn query_message_target(q: &frankenstein::types::CallbackQuery) -> Option<(i64, 
     }
 }
 
+/// Ephemeral id carried by the callback query's own message, if Telegram
+/// attached it. Ephemeral button presses don't reliably carry `message`,
+/// so the id is primarily embedded in the payload (see `send_ephemeral`);
+/// this is the fallback for old 3-part buttons, for notices whose patch
+/// never landed (offline client, failed edit), and for any future path
+/// that skips the patch.
+fn query_ephemeral_id(q: &frankenstein::types::CallbackQuery) -> Option<i32> {
+    match q.message.as_ref()? {
+        frankenstein::types::MaybeInaccessibleMessage::Message(m) => m.ephemeral_message_id,
+        _ => None,
+    }
+}
+
 /// Callback for the "Не уведомлять снова" button on the replacement-mode
 /// notification (ephemeral message): mutes the notification for this user
 /// in this chat and deletes the notification message.
 pub async fn mute_replacement_callback(state: &AppState, q: &frankenstein::types::CallbackQuery) {
     let Some(data) = q.data.as_deref() else {
+        // Never leave the spinner hanging: a press without payload is still
+        // a press the client waits on.
+        ack_query(state, q, None).await;
         return;
     };
     let Some((chat_id, user_id, ephemeral_id)) = parse_mute_data(data) else {
+        ack_query(state, q, None).await;
         return;
     };
     state.metrics.note_callback("mute");
@@ -1411,14 +1434,19 @@ pub async fn mute_replacement_callback(state: &AppState, q: &frankenstein::types
     // from anyone else so one user cannot mute another.
     if q.from.id != user_id {
         warn!(user_id = q.from.id, "someone pressed a foreign mute button");
+        ack_query(state, q, None).await;
         return;
     }
     if let Err(e) = state.storage.mute_replacement(chat_id, user_id).await {
         warn!(error = %e, "mute_replacement failed");
+        // Don't claim success when the mute didn't persist, otherwise the
+        // button looks working while notices keep coming.
+        ack_query(state, q, Some("⚠️ Не удалось сохранить настройку")).await;
+        return;
     }
     // Delete the ephemeral notification itself via `deleteEphemeralMessage`
     // (regular `deleteMessage` does not work for ephemeral messages).
-    if let Some(ephemeral_id) = ephemeral_id {
+    if let Some(ephemeral_id) = ephemeral_id.or_else(|| query_ephemeral_id(q)) {
         delete_ephemeral(state, chat_id, user_id, ephemeral_id).await;
     }
     let params = AnswerCallbackQueryParams::builder()
@@ -1445,15 +1473,15 @@ fn help_text() -> String {
      Например: «z pfvtnbk» → «я заметил», «руддщ» → «hello».\n\n\
      Поддерживаемые языки: {langs}.\n\n\
      Команды:\n\
-     /l текст — перевести вручную; можно ответить /l на сообщение\n\
-     /settings — настройки чата (кнопки, только для админов)\n\
-     /on — включить в этом чате\n\
-     /off — выключить в этом чате\n\n\
-     В личке переводит сразу любое сообщение — как /l, без команды.\n\n\
+     /l текст: перевести вручную; можно ответить /l на сообщение\n\
+     /settings: настройки чата (кнопки, только для админов)\n\
+     /on: включить в этом чате\n\
+     /off: выключить в этом чате\n\n\
+     В личке переводит сразу любое сообщение, как /l, без команды.\n\n\
      Ответы приходят обычным сообщением без уведомления. По умолчанию включена \
      замена: сообщение с неверной раскладкой удаляется, а бот публикует перевод.\
      \n\nВ группах мне нужно разрешение видеть все \
-     сообщения (в @BotFather: /setprivacy → Disable) — или сделайте меня админом."
+     сообщения (в @BotFather: /setprivacy → Disable), или сделайте меня админом."
         .replace("{langs}", Lang::all_codes())
 }
 
@@ -1479,6 +1507,263 @@ mod tests {
         assert_eq!(parse_mute_data("mute:-1001:42:xyz"), None);
     }
 
+    fn mute_query(
+        query_id: &str,
+        from_id: u64,
+        data: Option<&str>,
+        message: Option<frankenstein::types::MaybeInaccessibleMessage>,
+    ) -> frankenstein::types::CallbackQuery {
+        let user = User::builder()
+            .id(from_id)
+            .is_bot(false)
+            .first_name("User")
+            .build();
+        let mut q = frankenstein::types::CallbackQuery::builder()
+            .id(query_id.to_string())
+            .from(user)
+            .chat_instance("inst".to_string())
+            .build();
+        q.data = data.map(|d| d.to_string());
+        q.message = message;
+        q
+    }
+
+    #[test]
+    fn query_ephemeral_id_reads_attached_message() {
+        // No message: nothing to fall back to.
+        let q = mute_query("q", 42, Some("mute:-1001:42"), None);
+        assert_eq!(query_ephemeral_id(&q), None);
+        // Attached regular message carries the ephemeral id.
+        let msg = Message::builder()
+            .message_id(0)
+            .date(1)
+            .chat(
+                Chat::builder()
+                    .id(-1001)
+                    .type_field(ChatType::Supergroup)
+                    .build(),
+            )
+            .ephemeral_message_id(9)
+            .build();
+        let q = mute_query(
+            "q",
+            42,
+            Some("mute:-1001:42"),
+            Some(frankenstein::types::MaybeInaccessibleMessage::Message(
+                Box::new(msg),
+            )),
+        );
+        assert_eq!(query_ephemeral_id(&q), Some(9));
+    }
+
+    /// The mute button end to end through a mock Telegram server: pressing
+    /// "Не уведомлять снова" must persist the mute (future notices stop),
+    /// delete the ephemeral notice, and answer the query, even for old
+    /// 3-part buttons (fallback to the query's own message id), while
+    /// garbage and foreign presses still ack so the spinner never hangs.
+    /// Also covers `send_ephemeral` patching the button with the assigned
+    /// ephemeral id (both notice kinds share it now).
+    #[tokio::test]
+    async fn mute_button_mutes_deletes_and_always_acks() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::config::Config;
+        use crate::detection::{DetectionConfig, Engine};
+        use crate::state::{AppState, Metrics};
+        use crate::storage::Storage;
+
+        let dir = std::env::temp_dir().join(format!(
+            "keyread-mute-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let send_bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let edit_bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let delete_bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let answer_bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+        // sendMessage answers with a fixed ephemeral id, like Telegram does
+        // for ephemeral sends.
+        let echo = Message::builder()
+            .message_id(0)
+            .date(1)
+            .chat(
+                Chat::builder()
+                    .id(-1001)
+                    .type_field(ChatType::Supergroup)
+                    .build(),
+            )
+            .ephemeral_message_id(77)
+            .build();
+        let echo_json = serde_json::to_value(&echo).unwrap();
+        let send_bodies_route = send_bodies.clone();
+        let edit_bodies_route = edit_bodies.clone();
+        let delete_bodies_route = delete_bodies.clone();
+        let answer_bodies_route = answer_bodies.clone();
+        let app = axum::Router::new()
+            .route(
+                "/sendMessage",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let send_bodies_route = send_bodies_route.clone();
+                    let echo_json = echo_json.clone();
+                    async move {
+                        send_bodies_route
+                            .lock()
+                            .unwrap()
+                            .push(serde_json::from_slice(&body).expect("sendMessage body is JSON"));
+                        axum::Json(serde_json::json!({"ok": true, "result": echo_json}))
+                    }
+                }),
+            )
+            .route(
+                "/editEphemeralMessageReplyMarkup",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let edit_bodies_route = edit_bodies_route.clone();
+                    async move {
+                        edit_bodies_route
+                            .lock()
+                            .unwrap()
+                            .push(serde_json::from_slice(&body).expect("edit body is JSON"));
+                        axum::Json(serde_json::json!({"ok": true, "result": true}))
+                    }
+                }),
+            )
+            .route(
+                "/deleteEphemeralMessage",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let delete_bodies_route = delete_bodies_route.clone();
+                    async move {
+                        delete_bodies_route
+                            .lock()
+                            .unwrap()
+                            .push(serde_json::from_slice(&body).expect("delete body is JSON"));
+                        axum::Json(serde_json::json!({"ok": true, "result": true}))
+                    }
+                }),
+            )
+            .route(
+                "/answerCallbackQuery",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let answer_bodies_route = answer_bodies_route.clone();
+                    async move {
+                        answer_bodies_route
+                            .lock()
+                            .unwrap()
+                            .push(serde_json::from_slice(&body).expect("answer body is JSON"));
+                        axum::Json(serde_json::json!({"ok": true, "result": true}))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let api = frankenstein::client_reqwest::Bot::new_url(format!("http://{addr}"));
+        let cfg = Config {
+            bot_token: "test".to_string(),
+            db_path: dir.join("test.db"),
+            enabled_langs: vec![Lang::Ru],
+            reply_template: "{translation}".to_string(),
+            threshold_nats: 1.0,
+            health_port: 0,
+            admin_ids: vec![],
+        };
+        let storage = Storage::open(&dir.join("test.db")).await.unwrap();
+        let engine = Engine::new(DetectionConfig::default(), vec![Lang::Ru]);
+        let state = AppState::new(
+            cfg,
+            api,
+            None,
+            engine,
+            storage,
+            std::sync::Arc::new(Metrics::default()),
+        );
+
+        // Both notice kinds patch the button with the assigned ephemeral id.
+        let id = send_ephemeral(&state, -1001, 42, "notice").await.unwrap();
+        assert_eq!(id, Some(77));
+        let edits: Vec<serde_json::Value> = edit_bodies.lock().unwrap().clone();
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        let kb = &edits[0]["reply_markup"]["inline_keyboard"][0][0];
+        assert_eq!(kb["callback_data"], "mute:-1001:42:77", "{edits:?}");
+
+        // Fresh 4-part button: mutes, deletes that exact ephemeral message,
+        // and toasts success.
+        assert!(!state.storage.is_replacement_muted(-1001, 42).await);
+        mute_replacement_callback(
+            &state,
+            &mute_query("q1", 42, Some("mute:-1001:42:77"), None),
+        )
+        .await;
+        assert!(state.storage.is_replacement_muted(-1001, 42).await);
+        let deletes: Vec<serde_json::Value> = delete_bodies.lock().unwrap().clone();
+        assert_eq!(deletes.len(), 1, "{deletes:?}");
+        assert_eq!(deletes[0]["chat_id"], -1001, "{deletes:?}");
+        assert_eq!(deletes[0]["receiver_user_id"], 42, "{deletes:?}");
+        assert_eq!(deletes[0]["ephemeral_message_id"], 77, "{deletes:?}");
+        let answers: Vec<serde_json::Value> = answer_bodies.lock().unwrap().clone();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0]["callback_query_id"], "q1", "{answers:?}");
+        assert!(
+            answers[0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("не уведомлять"),
+            "{answers:?}"
+        );
+
+        // Old 3-part button (patch never landed): still mutes and deletes
+        // via the query's own message id.
+        let msg = Message::builder()
+            .message_id(0)
+            .date(1)
+            .chat(
+                Chat::builder()
+                    .id(-1002)
+                    .type_field(ChatType::Supergroup)
+                    .build(),
+            )
+            .ephemeral_message_id(9)
+            .build();
+        let with_msg = Some(frankenstein::types::MaybeInaccessibleMessage::Message(
+            Box::new(msg),
+        ));
+        mute_replacement_callback(
+            &state,
+            &mute_query("q2", 43, Some("mute:-1002:43"), with_msg),
+        )
+        .await;
+        assert!(state.storage.is_replacement_muted(-1002, 43).await);
+        let deletes: Vec<serde_json::Value> = delete_bodies.lock().unwrap().clone();
+        assert_eq!(deletes.len(), 2, "{deletes:?}");
+        assert_eq!(deletes[1]["ephemeral_message_id"], 9, "{deletes:?}");
+        let answers: Vec<serde_json::Value> = answer_bodies.lock().unwrap().clone();
+        assert_eq!(answers.len(), 2, "{answers:?}");
+        assert_eq!(answers[1]["callback_query_id"], "q2", "{answers:?}");
+
+        // Garbage payload and foreign presses: no mute, no delete, but the
+        // spinner is still dismissed (an ack goes out).
+        mute_replacement_callback(&state, &mute_query("q3", 99, Some("mute:garbage"), None)).await;
+        mute_replacement_callback(&state, &mute_query("q4", 99, Some("mute:-1003:44"), None)).await;
+        assert!(!state.storage.is_replacement_muted(-1003, 44).await);
+        assert!(!state.storage.is_replacement_muted(-1003, 99).await);
+        let deletes: Vec<serde_json::Value> = delete_bodies.lock().unwrap().clone();
+        assert_eq!(
+            deletes.len(),
+            2,
+            "garbage/foreign must not delete: {deletes:?}"
+        );
+        let answers: Vec<serde_json::Value> = answer_bodies.lock().unwrap().clone();
+        assert_eq!(answers.len(), 4, "every press must ack: {answers:?}");
+        assert_eq!(answers[2]["callback_query_id"], "q3", "{answers:?}");
+        assert_eq!(answers[3]["callback_query_id"], "q4", "{answers:?}");
+    }
+
     #[test]
     fn escape_html_escapes_specials() {
         assert_eq!(escape_html("a<b>&c"), "a&lt;b&gt;&amp;c");
@@ -1488,7 +1773,7 @@ mod tests {
     /// End-to-end `/logs` delivery through a mock Telegram server: every
     /// `sendMessage` body is recorded, so this fails if an HTML answer ever
     /// goes out as plain text again (the `<pre>`-shown-literally bug).
-    /// Covers both paths — plain send in DM, ephemeral send in groups.
+    /// Covers both paths: plain send in DM, ephemeral send in groups.
     #[tokio::test]
     async fn logs_answers_are_sent_as_html() {
         use std::sync::{Arc, Mutex};
@@ -1611,8 +1896,8 @@ mod tests {
             Command::Logs,
         )
         .await;
-        // Manual translation in a group: ephemeral too, but with no keyboard
-        // — the mute button belongs to replacement-mode notices only.
+        // Manual translation in a group: ephemeral too, but with no keyboard,
+        // the mute button belongs to replacement-mode notices only.
         command(
             &state,
             &incoming(-1001, ChatType::Supergroup, 7, "/l"),
@@ -2007,8 +2292,8 @@ mod tests {
 
     #[test]
     fn mask_noisy_spans_counts_utf16_units() {
-        // The emoji is two UTF-16 units, so the URL starts at offset 3 —
-        // naive char counting would eat into it or leave a tail.
+        // The emoji is two UTF-16 units, so the URL starts at offset 3.
+        // Naive char counting would eat into it or leave a tail.
         let text = "😀 https://x.y";
         let entities = vec![entity(MessageEntityType::Url, 3, 11)];
         let masked = mask_noisy_spans(text, Some(&entities));

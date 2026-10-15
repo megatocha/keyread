@@ -1,4 +1,4 @@
-//! keyread — Telegram bot that detects messages typed in the wrong keyboard
+//! keyread: Telegram bot that detects messages typed in the wrong keyboard
 //! layout and replies with the corrected text.
 
 mod bot;
@@ -153,12 +153,8 @@ fn init_tracing(level: &str, json: bool, log_file: Option<&std::path::Path>) -> 
     let explicit = std::env::var("RUST_LOG").ok();
     let filter = resolve_filter(explicit.clone(), level)?;
 
-    // Optional rolling file log on the persistent volume: unlike stdout
-    // captured per container, it survives restarts and redeploys.
-    // Optional rolling file log on the persistent volume: unlike stdout
-    // captured per container, it survives restarts and redeploys. Boxed
-    // first (see composition below): a boxed layer only composes directly
-    // on the registry, and it carries its own copy of the filter.
+    // Rolling file log on the persistent volume: survives restarts and redeploys.
+    // Boxed first: a boxed layer only composes directly on the registry.
     let file_layer: Option<
         Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync + 'static>,
     > = match log_file {

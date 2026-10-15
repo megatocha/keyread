@@ -17,7 +17,7 @@ use crate::detection::GLUE_CHARS;
 #[derive(Debug, Clone)]
 pub struct ScorerConfig {
     /// Fuzzy (edit-distance <= 1) dictionary matches are only trusted for
-    /// words at least this long — shorter words are too ambiguous.
+    /// words at least this long, shorter words are too ambiguous.
     pub fuzzy_min_len: usize,
     /// Confidence subtracted from fuzzy (non-exact) dictionary matches.
     pub fuzzy_penalty: f64,
@@ -189,7 +189,7 @@ impl LanguageScorer {
     }
 
     /// If `word` is a fuzzy (non-exact) dictionary hit, return the matched
-    /// dictionary term — used to fix typos on top of the wrong layout in the
+    /// dictionary term, used to fix typos on top of the wrong layout in the
     /// forced `/l` path. Real words are never rewritten: a real word that
     /// looks like a typo is still a real word ("заебал" must not become
     /// "заехал").

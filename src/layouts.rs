@@ -165,7 +165,7 @@ static RU: &[(char, char)] = &[
     ('/', ','),
 ];
 
-// uk: Ukrainian ЙЦУКЕН — same as ru except і/ї/є/ґ and no ё/ы/э/ъ.
+// uk: Ukrainian ЙЦУКЕН, same as ru except і/ї/є/ґ and no ё/ы/э/ъ.
 static UK: &[(char, char)] = &[
     ('q', 'й'),
     ('w', 'ц'),
@@ -216,7 +216,7 @@ static DE: &[(char, char)] = &[
     ('/', '-'),
 ];
 
-// fr: AZERTY — note the digit row types symbols unshifted and digits with
+// fr: AZERTY. Note the digit row types symbols unshifted and digits with
 // Shift (covered by FR_SHIFTED).
 static FR: &[(char, char)] = &[
     ('a', 'q'),
@@ -245,10 +245,10 @@ static FR: &[(char, char)] = &[
     ('0', 'à'),
 ];
 
-// es: Spanish QWERTY — letters match the US layout, accents are dead keys.
+// es: Spanish QWERTY. Letters match the US layout, accents are dead keys.
 static ES: &[(char, char)] = &[(';', 'ñ'), ('-', '\''), ('/', '-'), ('=', '¡')];
 
-// it: Italian QWERTY — letters match the US layout.
+// it: Italian QWERTY. Letters match the US layout.
 static IT: &[(char, char)] = &[
     ('[', 'è'),
     (']', '+'),
@@ -297,7 +297,7 @@ static HE: &[(char, char)] = &[
 const SHIFTED_US: &str = "!@#$%^&*()";
 
 /// Shifted digit-row characters for layouts that differ from the US ones
-/// (`?` sits on Shift+7 on ru/uk, `/` on Shift+7 on de — the classic "why
+/// (`?` sits on Shift+7 on ru/uk, `/` on Shift+7 on de, the classic "why
 /// did my question mark become a slash" case).
 static RU_SHIFTED: &[(char, char)] = &[('@', '"'), ('#', '№'), ('$', ';'), ('^', ':'), ('&', '?')];
 
@@ -561,7 +561,7 @@ mod tests {
 
     #[test]
     fn shifted_digit_row() {
-        // German Shift+7 is '/', Russian Shift+7 is '?' — the question mark
+        // German Shift+7 is '/', Russian Shift+7 is '?': the question mark
         // typed on a German layout comes back through this layer. Note the
         // y/z swap: Russian 'н' lives on the y-key, German prints 'z' there.
         assert_eq!(conv(Lang::De, Lang::Ru, "lfez/"), "даун?");

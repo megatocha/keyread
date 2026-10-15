@@ -277,7 +277,7 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>, inv
 }
 
 /// Root settings view: one quiet line per setting, each opening a submenu
-/// with a full explanation. No state tables, no inline details — the value
+/// with a full explanation. No state tables, no inline details: the value
 /// shown on each button is the current state. `replace` is `Some` only for
 /// the chat layer in groups (replacement is a group behavior).
 fn root_html(menu: &MenuData, enabled: &[Lang], replace: Option<bool>) -> String {
@@ -316,8 +316,8 @@ fn root_html(menu: &MenuData, enabled: &[Lang], replace: Option<bool>) -> String
 fn correction_html(on: bool, layer: Layer, is_group: bool) -> String {
     let mut html = String::from("<h3>🔎 Автоматическое исправление раскладки</h3>");
     html.push_str(
-        "<p>Если сообщение набрано в неверной раскладке — например, \
-         «z pfvtnbk» вместо «я заметил», — бот определяет язык и \
+        "<p>Если сообщение набрано в неверной раскладке (например, \
+         «z pfvtnbk» вместо «я заметил»), бот определяет язык и \
          присылает перевод отдельным сообщением.</p>",
     );
     if is_group {
@@ -329,7 +329,7 @@ fn correction_html(on: bool, layer: Layer, is_group: bool) -> String {
         html.push_str("<p>Замена сообщений доступна только в группах.</p>");
     }
     if layer == Layer::User {
-        html.push_str("<p>Настройка личная: действует только для вас — во всех чатах.</p>");
+        html.push_str("<p>Настройка личная: действует только для вас во всех чатах.</p>");
     }
     let (label, style) = if on {
         ("Выключить", Some("danger"))
@@ -353,7 +353,7 @@ fn replacement_html(replace: bool) -> String {
     let mut html = String::from("<h3>✂️ Замена сообщений</h3>");
     html.push_str(
         "<p>Вместо отдельного сообщения бот удаляет сообщение с неверной \
-         раскладкой и отправляет перевод с именем автора — в чате остаётся \
+         раскладкой и отправляет перевод с именем автора. В чате остаётся \
          только перевод. Ответы и медиа сохраняются.</p>",
     );
     html.push_str("<p>Для работы нужны <i>права администратора на удаление сообщений</i>.</p>");
@@ -504,7 +504,7 @@ fn langs_html(menu: &MenuData, enabled: &[Lang]) -> String {
     html
 }
 
-/// Blocked-languages view: layouts the bot must never correct *from* — text
+/// Blocked-languages view: layouts the bot must never correct *from*. Text
 /// typed in them is not treated as a typo, for deliberate language mixing.
 fn blocks_html(blocked: &[Lang], enabled: &[Lang]) -> String {
     let mut html = String::from("<h3>🚫 Исключения</h3>");
@@ -579,7 +579,7 @@ pub enum MenuAction {
 }
 
 /// Stable metric label for a settings-menu action (`toggle_lang:he` keeps
-/// the language — still a bounded set).
+/// the language, still a bounded set).
 fn callback_name(action: &MenuAction) -> String {
     match action {
         MenuAction::ToggleEnabled => "toggle_enabled".to_string(),
@@ -971,7 +971,7 @@ fn compute_toggle_lang(
                 langs.sort();
                 langs.dedup();
                 if langs.len() == enabled.len() {
-                    (None, format!("🎯 {code}: добавлен — перевод во все"))
+                    (None, format!("🎯 {code}: добавлен, перевод во все"))
                 } else {
                     (Some(langs), format!("🎯 {code}: добавлен"))
                 }
@@ -1023,7 +1023,7 @@ fn invert_langs(current: Option<&[Lang]>, enabled: &[Lang]) -> Option<Vec<Lang>>
 fn flip_toast(new_langs: Option<&[Lang]>) -> String {
     match new_langs {
         None => "🌍 Выбраны все языки".to_string(),
-        Some([]) => "🌙 Все языки сняты — исправления по языкам выключены".to_string(),
+        Some([]) => "🌙 Все языки сняты, исправления по языкам выключены".to_string(),
         Some(langs) => {
             let codes = langs
                 .iter()
@@ -1382,7 +1382,7 @@ mod tests {
         assert_eq!(invert_langs(None, &enabled), Some(vec![]));
         assert_eq!(
             flip_toast(Some(&[])),
-            "🌙 Все языки сняты — исправления по языкам выключены"
+            "🌙 Все языки сняты, исправления по языкам выключены"
         );
         assert_eq!(invert_langs(Some(&[]), &enabled), None);
         assert_eq!(flip_toast(None), "🌍 Выбраны все языки");
