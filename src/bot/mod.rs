@@ -6,10 +6,10 @@ pub mod handlers;
 pub mod settings;
 
 use anyhow::Result;
+use frankenstein::AsyncTelegramApi;
 use frankenstein::methods::GetUpdatesParams;
 use frankenstein::types::AllowedUpdate;
 use frankenstein::updates::{Update, UpdateContent};
-use frankenstein::AsyncTelegramApi;
 use tracing::{error, info, warn};
 
 use crate::state::AppState;
@@ -142,7 +142,7 @@ where
 pub async fn shutdown_signal() {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut term = signal(SignalKind::terminate()).expect("cannot install SIGTERM handler");
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {},

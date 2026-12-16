@@ -97,10 +97,11 @@ impl LanguageScorer {
                 continue;
             }
             // Fuzzy dictionary: only the frequency head of the list (memory).
-            if line_no < FUZZY_DICT_LINES && speller.load_dictionary_line(line, 0, 1, " ") {
-                if let Some((_w, count)) = line.rsplit_once(' ') {
-                    total_count += count.parse::<f64>().unwrap_or(0.0);
-                }
+            if line_no < FUZZY_DICT_LINES
+                && speller.load_dictionary_line(line, 0, 1, " ")
+                && let Some((_w, count)) = line.rsplit_once(' ')
+            {
+                total_count += count.parse::<f64>().unwrap_or(0.0);
             }
             if let Some((word, _count)) = line.rsplit_once(' ') {
                 real_words.insert(word_fingerprint(word));
@@ -346,11 +347,7 @@ impl TrigramModel {
             sum += p.ln();
             n += 1;
         }
-        if n == 0 {
-            -20.0
-        } else {
-            sum / n as f64
-        }
+        if n == 0 { -20.0 } else { sum / n as f64 }
     }
 }
 

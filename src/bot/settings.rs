@@ -6,13 +6,13 @@
 //! presses are allowed to chat administrators only, and re-rendering is
 //! idempotent ("message is not modified" is treated as success).
 
+use frankenstein::AsyncTelegramApi;
 use frankenstein::methods::{
     AnswerCallbackQueryParams, DeleteMessageParams, EditMessageTextParams, GetChatMemberParams,
     SendRichMessageParams,
 };
 use frankenstein::rich_message::InputRichMessage;
 use frankenstein::types::{Chat, ChatMember, ReplyParameters, User};
-use frankenstein::AsyncTelegramApi;
 use tracing::warn;
 
 use crate::layouts::Lang;
@@ -260,6 +260,7 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>, inv
             quote: None,
             quote_parse_mode: None,
             quote_entities: None,
+            quote_rich_texts: None,
             quote_position: None,
             checklist_task_id: None,
             poll_option_id: None,

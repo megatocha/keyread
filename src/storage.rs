@@ -4,8 +4,8 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
 use crate::layouts::Lang;
 
@@ -86,10 +86,10 @@ pub struct Storage {
 
 impl Storage {
     pub async fn open(path: &Path) -> anyhow::Result<Self> {
-        if let Some(dir) = path.parent() {
-            if !dir.as_os_str().is_empty() {
-                tokio::fs::create_dir_all(dir).await?;
-            }
+        if let Some(dir) = path.parent()
+            && !dir.as_os_str().is_empty()
+        {
+            tokio::fs::create_dir_all(dir).await?;
         }
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -412,12 +412,13 @@ mod tests {
         st.bump_corrections(id, "en->ru").await.unwrap();
         st.bump_corrections(id, "ru->en").await.unwrap();
         assert_eq!(st.chat_settings(id).await.unwrap().corrections, 3);
-        assert!(st
-            .chat_settings(id)
-            .await
-            .unwrap()
-            .last_correction_at
-            .is_some());
+        assert!(
+            st.chat_settings(id)
+                .await
+                .unwrap()
+                .last_correction_at
+                .is_some()
+        );
         assert_eq!(
             st.pair_stats(id).await.unwrap(),
             vec![("en->ru".to_string(), 2), ("ru->en".to_string(), 1)]

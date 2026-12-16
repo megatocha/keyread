@@ -2,12 +2,12 @@ name: Security
 
 # Supply-chain and secret hygiene: RustSec advisories, license/ban policy,
 # and leaked-secret scanning. The weekly schedule catches newly published
-# advisories even when nobody pushes.
+# advisories even when nobody pushes; a finding fails the run (Dependabot
+# also opens update PRs for vulnerable dependencies).
 on:
   push:
     branches: [master]
   pull_request:
-  # Weekly report; scheduled runs post findings as repository issues.
   schedule:
     - cron: '17 6 * * 1'
   workflow_dispatch:
@@ -23,34 +23,38 @@ jobs:
   audit:
     name: cargo-audit
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # audit-check reports through the Checks API on push/PR,
-      # and files repository issues on weekly schedule runs.
-      checks: write
-      issues: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2
+      - uses: actions/checkout@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          # Mirrors audit.toml (the action does not pick up the repo config).
-          ignore: RUSTSEC-2023-0071
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      # rustsec/audit-check is archived upstream; install the maintained
+      # cargo-audit binary directly instead (reads audit.toml). This
+      # replaces the old ~4-minute `cargo install cargo-audit` build and
+      # uses the same advisory database as cargo-deny below.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Audit Cargo.lock
+        run: cargo audit
 
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

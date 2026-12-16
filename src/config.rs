@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
-use crate::layouts::{Lang, ALL_LANGS};
+use crate::layouts::{ALL_LANGS, Lang};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -144,11 +144,13 @@ mod tests {
     #[test]
     fn rejects_bad_lang_and_template() {
         assert!(Config::parse(vars(&[("BOT_TOKEN", "t"), ("ENABLED_LANGS", "ru, xx")])).is_err());
-        assert!(Config::parse(vars(&[
-            ("BOT_TOKEN", "t"),
-            ("REPLY_TEMPLATE", "no placeholder")
-        ]))
-        .is_err());
+        assert!(
+            Config::parse(vars(&[
+                ("BOT_TOKEN", "t"),
+                ("REPLY_TEMPLATE", "no placeholder")
+            ]))
+            .is_err()
+        );
         assert!(
             Config::parse(vars(&[("BOT_TOKEN", "t"), ("CONFIDENCE_THRESHOLD", "-1")])).is_err()
         );

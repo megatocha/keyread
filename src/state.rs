@@ -15,7 +15,7 @@ pub struct AppState(Arc<Inner>);
 
 pub struct Inner {
     pub cfg: Config,
-    /// Telegram API client (frankenstein, Bot API 10.3).
+    /// Telegram API client (frankenstein, Bot API 10.5).
     pub api: Bot,
     /// The bot's own @username, from `getMe`, used to filter out commands
     /// addressed to other bots ("/cmd@other_bot").

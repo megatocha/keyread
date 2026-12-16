@@ -20,7 +20,7 @@ use std::sync::Arc;
 use tracing::instrument;
 
 use crate::dictionary;
-use crate::layouts::{build_pair_maps, Lang, PairMap, Script, ALL_LANGS};
+use crate::layouts::{ALL_LANGS, Lang, PairMap, Script, build_pair_maps};
 use crate::scorer::{LanguageScorer, ScorerConfig, WordScore};
 
 /// Tunables of the detection pipeline (nats = natural log units).
@@ -490,12 +490,13 @@ impl Engine {
             let seg: String = conv_chars[tok.start..tok.end].iter().collect();
             let fully_remapped =
                 (tok.start..tok.end).all(|i| changed.get(i).copied().unwrap_or(false));
-            if fully_remapped && tok.scoreable() {
-                if let Some(term) = scorer.best_term(&seg.to_lowercase()) {
-                    out.push_str(&restore_case(&seg, &term));
-                    pos = tok.end;
-                    continue;
-                }
+            if fully_remapped
+                && tok.scoreable()
+                && let Some(term) = scorer.best_term(&seg.to_lowercase())
+            {
+                out.push_str(&restore_case(&seg, &term));
+                pos = tok.end;
+                continue;
             }
             out.push_str(&seg);
             pos = tok.end;
@@ -533,10 +534,10 @@ impl Engine {
             } else {
                 self.scorers[&lang].word_score(&token.lower)
             };
-            if let Some(score) = score {
-                if score.logp > best.logp {
-                    best = score;
-                }
+            if let Some(score) = score
+                && score.logp > best.logp
+            {
+                best = score;
             }
         }
         best

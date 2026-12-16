@@ -2,8 +2,8 @@
 //! routing is hand-rolled here: `/cmd`, `/cmd@this_bot` (case-insensitive),
 //! and the remainder of the line as arguments.
 
-use frankenstein::client_reqwest::Bot;
 use frankenstein::AsyncTelegramApi;
+use frankenstein::client_reqwest::Bot;
 use tracing::warn;
 
 use crate::state::AppState;
@@ -39,10 +39,10 @@ pub fn parse_command(text: &str, bot_username: Option<&str>) -> Option<Command> 
         Some((name, target)) => (name, Some(target)),
         None => (token, None),
     };
-    if let (Some(target), Some(me)) = (target, bot_username) {
-        if !target.eq_ignore_ascii_case(me) {
-            return None; // команда адресована другому боту
-        }
+    if let (Some(target), Some(me)) = (target, bot_username)
+        && !target.eq_ignore_ascii_case(me)
+    {
+        return None; // команда адресована другому боту
     }
 
     match name.to_ascii_lowercase().as_str() {

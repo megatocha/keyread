@@ -138,9 +138,11 @@ cargo run --release
 ## Разработка
 
 ```bash
-cargo test          # 102 тестов: раскладки, скоринг, калибровка движка
+cargo test          # 118 тестов: раскладки, скоринг, калибровка движка (CI гоняет через nextest)
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
+cargo machete       # неиспользуемые зависимости
+cargo audit         # известные уязвимости (также cargo-deny по deny.toml)
 ```
 
 Пороги модели (`src/scorer.rs`: `oov_penalty`, `fuzzy_penalty`,

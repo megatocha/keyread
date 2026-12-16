@@ -85,15 +85,13 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
             // invoker, so manual lookups don't spam the chat. No keyboard:
             // the mute button belongs to replacement-mode notices only
             // (see send_ephemeral), not to translations.
-            if is_group(&msg.chat) {
-                if let Some(user) = msg.from.as_deref() {
-                    if post_ephemeral(state, msg.chat.id, user.id, &text, None, None)
-                        .await
-                        .is_ok()
-                    {
-                        return;
-                    }
-                }
+            if is_group(&msg.chat)
+                && let Some(user) = msg.from.as_deref()
+                && post_ephemeral(state, msg.chat.id, user.id, &text, None, None)
+                    .await
+                    .is_ok()
+            {
+                return;
             }
             Ok(text)
         }
@@ -104,48 +102,42 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
             // groups, so strangers' attempts stay invisible).
             match handle_logs(state, msg).await {
                 LogsAnswer::Html { text, date, days } => {
-                    if is_group(&msg.chat) {
-                        if let Some(user) = msg.from.as_deref() {
-                            // Ephemeral: post the text first, then attach the
-                            // day-switch keyboard carrying the fresh ephemeral
-                            // id (same pattern as the mute button). A failed
-                            // post falls through to a plain send below.
-                            if let Ok(ephemeral_id) = post_ephemeral(
-                                state,
-                                msg.chat.id,
-                                user.id,
-                                &text,
-                                None,
-                                Some(ParseMode::Html),
-                            )
-                            .await
+                    if is_group(&msg.chat)
+                        && let Some(user) = msg.from.as_deref()
+                    {
+                        // Ephemeral: post the text first, then attach the
+                        // day-switch keyboard carrying the fresh ephemeral
+                        // id (same pattern as the mute button). A failed
+                        // post falls through to a plain send below.
+                        if let Ok(ephemeral_id) = post_ephemeral(
+                            state,
+                            msg.chat.id,
+                            user.id,
+                            &text,
+                            None,
+                            Some(ParseMode::Html),
+                        )
+                        .await
+                        {
+                            if let (Some(user), Some(id)) = (msg.from.as_deref(), ephemeral_id)
+                                && let Some(keyboard) =
+                                    logs_keyboard(true, msg.chat.id, user.id, id, &days, &date)
                             {
-                                if let (Some(user), Some(id)) = (msg.from.as_deref(), ephemeral_id)
+                                let markup = EditEphemeralMessageReplyMarkupParams::builder()
+                                    .chat_id(msg.chat.id)
+                                    .receiver_user_id(user.id)
+                                    .ephemeral_message_id(id)
+                                    .reply_markup(keyboard)
+                                    .build();
+                                if let Err(e) = send_with_retry("ephemeral logs markup", || {
+                                    state.api.edit_ephemeral_message_reply_markup(&markup)
+                                })
+                                .await
                                 {
-                                    if let Some(keyboard) =
-                                        logs_keyboard(true, msg.chat.id, user.id, id, &days, &date)
-                                    {
-                                        let markup =
-                                            EditEphemeralMessageReplyMarkupParams::builder()
-                                                .chat_id(msg.chat.id)
-                                                .receiver_user_id(user.id)
-                                                .ephemeral_message_id(id)
-                                                .reply_markup(keyboard)
-                                                .build();
-                                        if let Err(e) =
-                                            send_with_retry("ephemeral logs markup", || {
-                                                state
-                                                    .api
-                                                    .edit_ephemeral_message_reply_markup(&markup)
-                                            })
-                                            .await
-                                        {
-                                            warn!(error = %e, "failed to attach logs keyboard");
-                                        }
-                                    }
+                                    warn!(error = %e, "failed to attach logs keyboard");
                                 }
-                                return;
                             }
+                            return;
                         }
                     }
                     // DM: plain send, then attach the day-switch keyboard to
@@ -157,22 +149,21 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
                         .build();
                     match send_with_retry("logs answer", || state.api.send_message(&params)).await {
                         Ok(resp) => {
-                            if let Some(user) = msg.from.as_deref() {
-                                if let Some(keyboard) =
+                            if let Some(user) = msg.from.as_deref()
+                                && let Some(keyboard) =
                                     logs_keyboard(false, msg.chat.id, user.id, 0, &days, &date)
+                            {
+                                let markup = EditMessageReplyMarkupParams::builder()
+                                    .chat_id(msg.chat.id)
+                                    .message_id(resp.result.message_id)
+                                    .reply_markup(keyboard)
+                                    .build();
+                                if let Err(e) = send_with_retry("logs keyboard", || {
+                                    state.api.edit_message_reply_markup(&markup)
+                                })
+                                .await
                                 {
-                                    let markup = EditMessageReplyMarkupParams::builder()
-                                        .chat_id(msg.chat.id)
-                                        .message_id(resp.result.message_id)
-                                        .reply_markup(keyboard)
-                                        .build();
-                                    if let Err(e) = send_with_retry("logs keyboard", || {
-                                        state.api.edit_message_reply_markup(&markup)
-                                    })
-                                    .await
-                                    {
-                                        warn!(error = %e, "failed to attach logs keyboard");
-                                    }
+                                    warn!(error = %e, "failed to attach logs keyboard");
                                 }
                             }
                         }
@@ -184,15 +175,13 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
                     return;
                 }
                 LogsAnswer::Plain(text) => {
-                    if is_group(&msg.chat) {
-                        if let Some(user) = msg.from.as_deref() {
-                            if post_ephemeral(state, msg.chat.id, user.id, &text, None, None)
-                                .await
-                                .is_ok()
-                            {
-                                return;
-                            }
-                        }
+                    if is_group(&msg.chat)
+                        && let Some(user) = msg.from.as_deref()
+                        && post_ephemeral(state, msg.chat.id, user.id, &text, None, None)
+                            .await
+                            .is_ok()
+                    {
+                        return;
                     }
                     Ok(text)
                 }
@@ -331,12 +320,12 @@ fn day_label(day: &str) -> String {
     const MONTHS: [&str; 12] = [
         "янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
     ];
-    if is_day_suffix(day) {
-        if let (Ok(m), Ok(d)) = (day[5..7].parse::<usize>(), day[8..10].parse::<usize>()) {
-            if (1..=12).contains(&m) && (1..=31).contains(&d) {
-                return format!("{} {}", d, MONTHS[m - 1]);
-            }
-        }
+    if is_day_suffix(day)
+        && let (Ok(m), Ok(d)) = (day[5..7].parse::<usize>(), day[8..10].parse::<usize>())
+        && (1..=12).contains(&m)
+        && (1..=31).contains(&d)
+    {
+        return format!("{} {}", d, MONTHS[m - 1]);
     }
     day.to_string()
 }
@@ -808,10 +797,10 @@ async fn record(state: &AppState, chat_id: i64, pair: &str, author: Option<(u64,
     if let Err(e) = state.storage.bump_corrections(chat_id, pair).await {
         warn!(error = %e, "bump_corrections failed");
     }
-    if let Some((user_id, name)) = author {
-        if let Err(e) = state.storage.bump_user(chat_id, user_id, &name).await {
-            warn!(error = %e, "bump_user failed");
-        }
+    if let Some((user_id, name)) = author
+        && let Err(e) = state.storage.bump_user(chat_id, user_id, &name).await
+    {
+        warn!(error = %e, "bump_user failed");
     }
 }
 
@@ -892,6 +881,7 @@ fn reply_to_parent(msg: &Message) -> Option<ReplyParameters> {
             quote: None,
             quote_parse_mode: None,
             quote_entities: None,
+            quote_rich_texts: None,
             quote_position: None,
             checklist_task_id: None,
             poll_option_id: None,
@@ -1191,7 +1181,7 @@ async fn post_ephemeral(
         .chat_id(chat_id)
         .text(text.to_string())
         .ephemeral_message_parameters(EphemeralMessageParameters {
-            receiver_user_id: user_id,
+            receiver_user_id: Some(user_id),
             callback_query_id: None,
             replace_callback_query_message: None,
         })
@@ -1361,12 +1351,11 @@ async fn logs_callback(state: &AppState, q: &frankenstein::types::CallbackQuery)
             state.api.edit_ephemeral_message_text(&params)
         })
         .await
+            && !is_not_modified(&e)
         {
-            if !is_not_modified(&e) {
-                warn!(error = %e, "failed to switch logs day");
-                ack_query(state, q, Some("Не удалось обновить.")).await;
-                return;
-            }
+            warn!(error = %e, "failed to switch logs day");
+            ack_query(state, q, Some("Не удалось обновить.")).await;
+            return;
         }
     } else {
         let Some((chat_id, message_id)) = query_message_target(q) else {
@@ -1381,12 +1370,11 @@ async fn logs_callback(state: &AppState, q: &frankenstein::types::CallbackQuery)
             .maybe_reply_markup(keyboard)
             .build();
         if let Err(e) = send_with_retry("edit logs", || state.api.edit_message_text(&params)).await
+            && !is_not_modified(&e)
         {
-            if !is_not_modified(&e) {
-                warn!(error = %e, "failed to switch logs day");
-                ack_query(state, q, Some("Не удалось обновить.")).await;
-                return;
-            }
+            warn!(error = %e, "failed to switch logs day");
+            ack_query(state, q, Some("Не удалось обновить.")).await;
+            return;
         }
     }
     ack_query(state, q, None).await;
@@ -1794,7 +1782,9 @@ mod tests {
         )
         .unwrap();
         // handle_logs reads this at call time; no other test touches it.
-        std::env::set_var("LOG_FILE", dir.join("keyread.log"));
+        // SAFETY: this test runs single-threaded with respect to LOG_FILE
+        // reads and no other test touches the variable.
+        unsafe { std::env::set_var("LOG_FILE", dir.join("keyread.log")) };
 
         let bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
         let echo = Message::builder()
@@ -2072,11 +2062,13 @@ mod tests {
         // Edges have a single neighbor; a single day has no keyboard.
         let first = logs_keyboard(false, 7, 7, 0, &days, "2026-10-04").unwrap();
         assert_eq!(first.inline_keyboard[0].len(), 1);
-        assert!(first.inline_keyboard[0][0]
-            .callback_data
-            .as_deref()
-            .unwrap()
-            .ends_with("2026-10-05"));
+        assert!(
+            first.inline_keyboard[0][0]
+                .callback_data
+                .as_deref()
+                .unwrap()
+                .ends_with("2026-10-05")
+        );
         let last = logs_keyboard(true, -1001, 7, 9, &days, "2026-10-06").unwrap();
         let row = &last.inline_keyboard[0];
         assert_eq!(row.len(), 1);
