@@ -270,10 +270,15 @@ impl Engine {
                 // correct Russian text) must not outweigh a dozen words
                 // the relayout turns into gibberish.
                 let real_gain = ev.real_hits as i64 - src_real as i64;
+                // Hits on two-letter words are weak evidence: they exist in
+                // every dictionary ("го кс" turns into Hebrew "וח רב", and
+                // "го" was already a real word). Without a longer real word,
+                // the relayout must gain at least two real words.
+                let strong_hit = ev.best_hit_len >= self.cfg.single_hit_min_len;
                 let confident = ev.delta > self.cfg.threshold_nats
-                    && (ev.dict_hits >= self.cfg.min_dict_hits
-                        || ev.best_hit_len >= self.cfg.single_hit_min_len)
-                    && real_gain >= 0;
+                    && (ev.dict_hits >= self.cfg.min_dict_hits || strong_hit)
+                    && real_gain >= 0
+                    && (strong_hit || real_gain >= 2);
                 let categorical = ev.all_real && real_gain >= 1 && ev.real_len >= 4;
                 if !confident && !categorical {
                     continue;
@@ -404,6 +409,9 @@ impl Engine {
         let mut real_len = 0usize;
         let mut converted_total = 0usize;
         let mut converted_real = 0usize;
+        // Typeable words the relayout leaves unchanged still make up the
+        // converted message, so they must be real in the target as well.
+        let mut unchanged_all_real = true;
         let mut changed_any = false;
 
         for (i, &idx) in prepared.scoreable_idx.iter().enumerate() {
@@ -414,13 +422,19 @@ impl Engine {
             if !token.typeable_by(pair) {
                 continue;
             }
-            let Some(converted) = Self::convert_token(pair, token) else {
-                continue;
-            };
-            changed_any = true;
             // NB: the cache key must include the active layout: different
             // active layouts produce different conversions for the same
             // intended language ("nt,y": en->ru gives "тебн", de->ru "тебя").
+            let Some(converted) = Self::convert_token(pair, token) else {
+                // "скрины геймплея" -> ru->uk must not pass because only
+                // "скрины" changed: "геймплея" stays and is not Ukrainian.
+                let target = *memo
+                    .entry((idx, pair.active, pair.intended))
+                    .or_insert_with(|| self.score_target(pair.intended, &token.lower, fuzzy));
+                unchanged_all_real &= target.real;
+                continue;
+            };
+            changed_any = true;
             let target = *memo
                 .entry((idx, pair.active, pair.intended))
                 .or_insert_with(|| self.score_target(pair.intended, &converted, fuzzy));
@@ -436,7 +450,8 @@ impl Engine {
                 real_len = real_len.max(target.len);
             }
         }
-        let all_real = converted_total > 0 && converted_real == converted_total;
+        let all_real =
+            converted_total > 0 && converted_real == converted_total && unchanged_all_real;
         changed_any.then_some(PairEval {
             delta,
             dict_hits,
@@ -1059,6 +1074,21 @@ mod tests {
         // "ok" would map to "щл" and back; short words must not fire.
         assert_eq!(detect("he"), None);
         assert_eq!(detect("on"), None);
+    }
+
+    #[test]
+    fn two_letter_hits_are_not_evidence() {
+        // Real Russian chat text whose letters also spell two-letter Hebrew
+        // words ("го кс" -> "וח רב", "Аш аш аш" -> "כן כן כן").
+        assert_eq!(detect("го кс"), None);
+        assert_eq!(detect("Аш аш аш"), None);
+    }
+
+    #[test]
+    fn relayout_must_make_every_word_real() {
+        // "скрины" would become Ukrainian "скрині" (ы -> і), but the rest of
+        // the Russian sentence is not Ukrainian, so nothing is converted.
+        assert_eq!(detect("скрины геймплея"), None);
     }
 
     // Tokenizer.

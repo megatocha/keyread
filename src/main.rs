@@ -143,6 +143,9 @@ async fn run(cfg: Config) -> Result<()> {
     bot::run(state).await
 }
 
+/// Daily log files kept on the volume: one file per day, so about two months.
+const LOG_RETENTION_DAYS: usize = 60;
+
 fn init_tracing(level: &str, json: bool, log_file: Option<&std::path::Path>) -> anyhow::Result<()> {
     use tracing_subscriber::layer::Layer as _;
     use tracing_subscriber::layer::SubscriberExt;
@@ -164,7 +167,7 @@ fn init_tracing(level: &str, json: bool, log_file: Option<&std::path::Path>) -> 
             let prefix = path.file_name().map(|n| n.to_string_lossy().into_owned());
             match (dir, prefix) {
                 (Some(dir), Some(prefix)) => {
-                    prune_old_logs(dir, &prefix, 7);
+                    prune_old_logs(dir, &prefix, LOG_RETENTION_DAYS);
                     let appender = tracing_appender::rolling::RollingFileAppender::new(
                         tracing_appender::rolling::Rotation::DAILY,
                         dir,

@@ -16,6 +16,7 @@ use crate::state::AppState;
 
 const LONG_POLL_TIMEOUT_SECS: u32 = 25;
 const ERROR_BACKOFF_SECS: u64 = 5;
+const MAX_POLL_BACKOFF_SECS: u64 = 60;
 
 /// Total attempts per Telegram write (sends, edits, deletes).
 const MAX_SEND_ATTEMPTS: u32 = 3;
@@ -34,6 +35,7 @@ pub async fn run(state: AppState) -> Result<()> {
     tokio::pin!(shutdown);
 
     let mut offset: Option<i64> = None;
+    let mut failures: u32 = 0;
     loop {
         let params = GetUpdatesParams::builder()
             .maybe_offset(offset)
@@ -44,14 +46,23 @@ pub async fn run(state: AppState) -> Result<()> {
             response = state.api.get_updates(&params) => {
                 match response {
                     Ok(resp) => {
+                        failures = 0;
                         for update in resp.result {
                             offset = Some(update.update_id as i64 + 1);
                             handle_update(&state, update).await;
                         }
                     }
                     Err(e) => {
-                        let wait = retry_after_secs(&e).unwrap_or(ERROR_BACKOFF_SECS);
-                        error!(error = %e, wait_s = wait, "get_updates failed");
+                        // The offset only advances on success, so a failed
+                        // poll loses no updates: the next call re-fetches them.
+                        failures = failures.saturating_add(1);
+                        let wait = retry_after_secs(&e)
+                            .unwrap_or_else(|| poll_backoff_secs(failures));
+                        if is_transient(&e) {
+                            warn!(error = %e, wait_s = wait, failures, "telegram unavailable, polling again");
+                        } else {
+                            error!(error = %e, wait_s = wait, failures, "get_updates failed");
+                        }
                         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
                     }
                 }
@@ -73,6 +84,25 @@ async fn handle_update(state: &AppState, update: Update) {
         UpdateContent::CallbackQuery(q) => handlers::callback(state, &q).await,
         _ => {}
     }
+}
+
+/// Failures on Telegram's side or in the network, where retrying is the whole
+/// remedy: 5xx gateway errors, flood control (429), dropped connections. Auth
+/// and conflict errors (401, 409, ...) need an operator and stay at `error`.
+fn is_transient(e: &frankenstein::Error) -> bool {
+    match e {
+        frankenstein::Error::Api(resp) => resp.error_code == 429 || resp.error_code >= 500,
+        frankenstein::Error::HttpReqwest(_) => true,
+        _ => false,
+    }
+}
+
+/// Pause after the n-th consecutive failed poll: 5 s, doubling, capped at
+/// 60 s. A short outage recovers within one step; a long one stops flooding
+/// the log with an error every few seconds.
+fn poll_backoff_secs(consecutive_failures: u32) -> u64 {
+    let doublings = consecutive_failures.saturating_sub(1).min(4);
+    (ERROR_BACKOFF_SECS << doublings).min(MAX_POLL_BACKOFF_SECS)
 }
 
 /// If Telegram asked us to back off (HTTP 429), wait exactly as long as it
@@ -184,6 +214,36 @@ mod tests {
             error_code: 400,
             parameters: None,
         })
+    }
+
+    fn api_error(code: u64) -> frankenstein::Error {
+        frankenstein::Error::Api(ErrorResponse {
+            ok: false,
+            description: "test".to_string(),
+            error_code: code,
+            parameters: None,
+        })
+    }
+
+    #[test]
+    fn telegram_outages_are_transient_config_errors_are_not() {
+        // The daily 502 from getUpdates, gateway errors and flood control.
+        assert!(is_transient(&api_error(502)));
+        assert!(is_transient(&api_error(503)));
+        assert!(is_transient(&api_error(429)));
+        // A bad token or a second poller: retrying will not fix them.
+        assert!(!is_transient(&api_error(401)));
+        assert!(!is_transient(&api_error(409)));
+    }
+
+    #[test]
+    fn poll_backoff_doubles_then_caps() {
+        assert_eq!(poll_backoff_secs(1), 5);
+        assert_eq!(poll_backoff_secs(2), 10);
+        assert_eq!(poll_backoff_secs(3), 20);
+        assert_eq!(poll_backoff_secs(4), 40);
+        assert_eq!(poll_backoff_secs(5), 60);
+        assert_eq!(poll_backoff_secs(u32::MAX), 60);
     }
 
     #[test]
