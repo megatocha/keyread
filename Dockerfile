@@ -31,7 +31,7 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     && cp target/release/keyread /usr/local/bin/keyread
 
 # ---- runtime stage ----
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates \
     && addgroup -S keyread \
     && adduser -S -G keyread -h /data keyread
