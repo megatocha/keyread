@@ -11,7 +11,7 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://skillicons.dev/icons?i=rust,sqlite,docker,githubactions&theme=dark">
+    <source media="(prefers-color-scheme: dark)" srcset="https://skillicons.dev/icons?i=rust%2Csqlite%2Cdocker%2Cgithubactions&theme=dark">
     <img src="https://skillicons.dev/icons?i=rust,sqlite,docker,githubactions&theme=light" height="40" alt="Built with Rust, SQLite, Docker and GitHub Actions">
   </picture>
 </p>
