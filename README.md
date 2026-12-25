@@ -113,6 +113,6 @@ At every start the bot fills in its command menu, description and short descript
 | `ADMIN_IDS` | empty | Who can read the log with the hidden `/logs` command |
 | `HEALTH_PORT` | `8080` | `/healthz` and Prometheus `/metrics`, `0` turns them off |
 
-## License
+## License <a href="https://github.com/megatocha"><img align="right" src=".github/leafen.svg" height="37" alt="leafen.eu" title="leafen.eu"></a>
 
 [MIT](LICENSE). The dictionaries come from [FrequencyWords](https://github.com/hermitdave/FrequencyWords), built on OpenSubtitles 2018.

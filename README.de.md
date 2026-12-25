@@ -113,6 +113,6 @@ Bei jedem Start füllt der Bot Befehlsmenü, Beschreibung und Kurzbeschreibung s
 | `ADMIN_IDS` | leer | Wer das Log mit dem versteckten Befehl `/logs` lesen darf |
 | `HEALTH_PORT` | `8080` | `/healthz` und `/metrics` für Prometheus, `0` schaltet sie aus |
 
-## Lizenz
+## Lizenz <a href="https://github.com/megatocha"><img align="right" src=".github/leafen.svg" height="37" alt="leafen.eu" title="leafen.eu"></a>
 
 [MIT](LICENSE). Die Wörterbücher stammen aus [FrequencyWords](https://github.com/hermitdave/FrequencyWords) und basieren auf OpenSubtitles 2018.

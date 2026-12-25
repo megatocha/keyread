@@ -113,6 +113,6 @@ docker compose up -d --build
 | `ADMIN_IDS` | порожньо | Хто може читати лог прихованою командою `/logs` |
 | `HEALTH_PORT` | `8080` | `/healthz` і `/metrics` для Prometheus, `0` вимикає |
 
-## Ліцензія
+## Ліцензія <a href="https://github.com/megatocha"><img align="right" src=".github/leafen.svg" height="37" alt="leafen.eu" title="leafen.eu"></a>
 
 [MIT](LICENSE). Словники взято з [FrequencyWords](https://github.com/hermitdave/FrequencyWords), їх зібрано за OpenSubtitles 2018.
