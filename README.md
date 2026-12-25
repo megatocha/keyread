@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" width="96" alt=""></p>
 
-<h1 align="center">keyread</h1>
+<h1 align="center">keyread <a href="https://github.com/megatocha"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/leafen/title-dark.svg"><img align="right" src=".github/leafen/title-light.svg" width="20%" alt="leafen.eu" title="leafen.eu"></picture></a><picture><img align="left" src=".github/leafen/gap.svg" width="20%" alt=""></picture></h1>
 
 <p align="center">A Telegram bot that fixes messages typed in the wrong keyboard layout.</p>
 
@@ -113,6 +113,6 @@ At every start the bot fills in its command menu, description and short descript
 | `ADMIN_IDS` | empty | Who can read the log with the hidden `/logs` command |
 | `HEALTH_PORT` | `8080` | `/healthz` and Prometheus `/metrics`, `0` turns them off |
 
-## License <a href="https://github.com/megatocha"><img align="right" src=".github/leafen.svg" height="37" alt="leafen.eu" title="leafen.eu"></a>
+## License <a href="https://github.com/megatocha"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/leafen/line-dark.svg"><img align="right" src=".github/leafen/line-light.svg" height="38" alt="leafen.eu" title="leafen.eu"></picture></a>
 
 [MIT](LICENSE). The dictionaries come from [FrequencyWords](https://github.com/hermitdave/FrequencyWords), built on OpenSubtitles 2018.

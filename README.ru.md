@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" width="96" alt=""></p>
 
-<h1 align="center">keyread</h1>
+<h1 align="center">keyread <a href="https://github.com/megatocha"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/leafen/title-dark.svg"><img align="right" src=".github/leafen/title-light.svg" width="20%" alt="leafen.eu" title="leafen.eu"></picture></a><picture><img align="left" src=".github/leafen/gap.svg" width="20%" alt=""></picture></h1>
 
 <p align="center">Телеграм-бот, который исправляет сообщения, набранные не в той раскладке.</p>
 
@@ -113,6 +113,6 @@ docker compose up -d --build
 | `ADMIN_IDS` | пусто | Кто может читать лог скрытой командой `/logs` |
 | `HEALTH_PORT` | `8080` | `/healthz` и `/metrics` для Prometheus, `0` выключает |
 
-## Лицензия <a href="https://github.com/megatocha"><img align="right" src=".github/leafen.svg" height="37" alt="leafen.eu" title="leafen.eu"></a>
+## Лицензия <a href="https://github.com/megatocha"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/leafen/line-dark.svg"><img align="right" src=".github/leafen/line-light.svg" height="38" alt="leafen.eu" title="leafen.eu"></picture></a>
 
 [MIT](LICENSE). Словари взяты из [FrequencyWords](https://github.com/hermitdave/FrequencyWords), они собраны по OpenSubtitles 2018.

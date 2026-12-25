@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" width="96" alt=""></p>
 
-<h1 align="center">keyread</h1>
+<h1 align="center">keyread <a href="https://github.com/megatocha"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/leafen/title-dark.svg"><img align="right" src=".github/leafen/title-light.svg" width="20%" alt="leafen.eu" title="leafen.eu"></picture></a><picture><img align="left" src=".github/leafen/gap.svg" width="20%" alt=""></picture></h1>
 
 <p align="center">Ein Telegram-Bot, der Nachrichten korrigiert, die im falschen Tastaturlayout getippt wurden.</p>
 
@@ -113,6 +113,6 @@ Bei jedem Start füllt der Bot Befehlsmenü, Beschreibung und Kurzbeschreibung s
 | `ADMIN_IDS` | leer | Wer das Log mit dem versteckten Befehl `/logs` lesen darf |
 | `HEALTH_PORT` | `8080` | `/healthz` und `/metrics` für Prometheus, `0` schaltet sie aus |
 
-## Lizenz <a href="https://github.com/megatocha"><img align="right" src=".github/leafen.svg" height="37" alt="leafen.eu" title="leafen.eu"></a>
+## Lizenz <a href="https://github.com/megatocha"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/leafen/line-dark.svg"><img align="right" src=".github/leafen/line-light.svg" height="38" alt="leafen.eu" title="leafen.eu"></picture></a>
 
 [MIT](LICENSE). Die Wörterbücher stammen aus [FrequencyWords](https://github.com/hermitdave/FrequencyWords) und basieren auf OpenSubtitles 2018.
