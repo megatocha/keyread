@@ -25,7 +25,9 @@ const MAX_SEND_ATTEMPTS: u32 = 3;
 const MAX_FLOOD_WAIT_SECS: u64 = 60;
 
 pub async fn run(state: AppState) -> Result<()> {
-    commands::set_my_commands(&state).await;
+    // Dozens of small requests; the bot must not wait for them to start working.
+    let profile_state = state.clone();
+    tokio::spawn(async move { commands::sync_profile(&profile_state).await });
     info!(
         username = ?state.bot_username,
         "long polling started"

@@ -15,6 +15,7 @@ use frankenstein::types::{
 use frankenstein::{AsyncTelegramApi, ParseMode};
 use tracing::{info, warn};
 
+use crate::i18n::{self, Texts, fill};
 use crate::layouts::Lang;
 use crate::state::AppState;
 use crate::storage::{ChatSettings, UserSettings};
@@ -52,15 +53,16 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
     state.metrics.note_command(cmd_name);
     let chat_id = msg.chat.id;
     if let Command::Settings = cmd {
-        let invoker = msg.from.as_deref().map(|u| u.id);
-        super::settings::send_menu(state, &msg.chat, Some(msg.message_id), invoker).await;
+        super::settings::send_menu(state, &msg.chat, Some(msg.message_id), msg.from.as_deref())
+            .await;
         return;
     }
+    let t = i18n::for_user(state, msg.from.as_deref()).await;
     if matches!(cmd, Command::Start | Command::Help) {
         // The short pitch with the "add to group" button only makes sense in
         // a private chat; a group that already has the bot gets the manual.
         let intro = matches!(cmd, Command::Start) && is_private(&msg.chat);
-        send_intro(state, chat_id, intro).await;
+        send_intro(state, t, chat_id, intro).await;
         return;
     }
     let answer = match cmd {
@@ -68,24 +70,20 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
         Command::On | Command::Off => {
             // /on and /off change chat settings, administrators only.
             if !can_change_settings(state, msg).await {
-                Ok("⚠️ Настройки может изменить только администратор.".into())
+                Ok(t.admins_only.into())
             } else {
                 let on = matches!(cmd, Command::On);
                 match state.storage.set_enabled(chat_id, on).await {
-                    Ok(()) => Ok(if on {
-                        "Включено. Исправляю раскладку в этом чате.".into()
-                    } else {
-                        "Выключено. Вернуть: /on".into()
-                    }),
+                    Ok(()) => Ok(if on { t.enabled_here } else { t.disabled_here }.into()),
                     Err(e) => {
                         warn!(error = %e, "set_enabled failed");
-                        Err("⚠️ Не удалось сохранить настройку, попробуйте позже.".to_string())
+                        Err(t.save_failed.to_string())
                     }
                 }
             }
         }
         Command::L(args) => {
-            let text = match handle_l(state, msg, args.trim()).await {
+            let text = match handle_l(state, t, msg, args.trim()).await {
                 Ok(text) | Err(text) => text,
             };
             // In groups the /l answer is ephemeral, visible only to the
@@ -107,7 +105,7 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
             // HTML log dumps need an HTML-parsing sender; plain denials go
             // through the shared plain-text sender below (ephemerally in
             // groups, so strangers' attempts stay invisible).
-            match handle_logs(state, msg).await {
+            match handle_logs(state, t, msg).await {
                 LogsAnswer::Html { text, date, days } => {
                     if is_group(&msg.chat)
                         && let Some(user) = msg.from.as_deref()
@@ -210,18 +208,23 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
 
 /// `/l` manual translation: text after the command, or (when the command is
 /// a reply) the replied-to message.
-async fn handle_l(state: &AppState, msg: &Message, args: &str) -> Result<String, String> {
+async fn handle_l(
+    state: &AppState,
+    t: &Texts,
+    msg: &Message,
+    args: &str,
+) -> Result<String, String> {
     let author = msg.from.as_deref().map(|u| (u.id, full_name(u)));
     if !args.is_empty() {
-        return Ok(handle_forced(state, msg.chat.id, args, author).await);
+        return Ok(handle_forced(state, t, msg.chat.id, args, author).await);
     }
     let Some(replied) = msg.reply_to_message.as_deref() else {
-        return Ok("Напишите текст после /l или ответьте командой /l на сообщение.".into());
+        return Ok(t.l_usage.into());
     };
     let Some(text) = replied.text.clone().or_else(|| replied.caption.clone()) else {
-        return Ok("В этом сообщении нет текста. Ответьте на текст или на фото с подписью.".into());
+        return Ok(t.l_no_text.into());
     };
-    Ok(handle_forced(state, msg.chat.id, &text, author).await)
+    Ok(handle_forced(state, t, msg.chat.id, &text, author).await)
 }
 
 /// Whether the command invoker may change chat settings.
@@ -322,17 +325,14 @@ fn log_day_files(dir: &std::path::Path, prefix: &str) -> Vec<(String, std::path:
     days
 }
 
-/// `2026-10-07` → `7 окт` for the day-switch buttons.
+/// `2026-10-07` → `7.10` for the day-switch buttons.
 fn day_label(day: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
-    ];
     if is_day_suffix(day)
-        && let (Ok(m), Ok(d)) = (day[5..7].parse::<usize>(), day[8..10].parse::<usize>())
+        && let (Ok(m), Ok(d)) = (day[5..7].parse::<u8>(), day[8..10].parse::<u8>())
         && (1..=12).contains(&m)
         && (1..=31).contains(&d)
     {
-        return format!("{} {}", d, MONTHS[m - 1]);
+        return format!("{d}.{m:02}");
     }
     day.to_string()
 }
@@ -448,26 +448,30 @@ struct LogsDay {
 
 /// Load and render one log day (`None` = latest). Chat scope filters lines
 /// to one chat in groups; DMs pass `None`.
-async fn load_logs_day(scope: Option<i64>, day: Option<&str>) -> Result<LogsDay, &'static str> {
-    let (dir, prefix) = log_location().ok_or("Файловый лог выключен: задайте LOG_FILE.")?;
+async fn load_logs_day(
+    t: &'static Texts,
+    scope: Option<i64>,
+    day: Option<&str>,
+) -> Result<LogsDay, &'static str> {
+    let (dir, prefix) = log_location().ok_or(t.logs_off)?;
     let files = log_day_files(&dir, &prefix);
     if files.is_empty() {
-        return Err("Не нашёл файлов лога.");
+        return Err(t.logs_missing);
     }
     let days: Vec<String> = files.iter().map(|(d, _)| d.clone()).collect();
     let (date, path) = match day {
-        None => files.last().cloned().ok_or("Не нашёл файлов лога.")?,
+        None => files.last().cloned().ok_or(t.logs_missing)?,
         Some(wanted) => files
             .into_iter()
             .find(|(d, _)| d == wanted)
-            .ok_or("День недоступен.")?,
+            .ok_or(t.logs_no_day)?,
     };
     let content = tokio::fs::read_to_string(&path)
         .await
-        .map_err(|_| "Не смог прочитать файл лога.")?;
+        .map_err(|_| t.logs_unreadable)?;
     let tail = tail_log_lines(&content, scope, MAX_LOG_LINES);
     if tail.is_empty() {
-        return Err("В логе пока пусто.");
+        return Err(t.logs_empty);
     }
     let label = format!("{prefix}.{date}");
     Ok(LogsDay {
@@ -477,16 +481,15 @@ async fn load_logs_day(scope: Option<i64>, day: Option<&str>) -> Result<LogsDay,
     })
 }
 
-async fn handle_logs(state: &AppState, msg: &Message) -> LogsAnswer {
-    const DENIED: &str = "🔒 Нет доступа.";
+async fn handle_logs(state: &AppState, t: &'static Texts, msg: &Message) -> LogsAnswer {
     let Some(user) = msg.from.as_deref() else {
-        return LogsAnswer::Plain(DENIED.into());
+        return LogsAnswer::Plain(t.no_access.into());
     };
     if !state.cfg.admin_ids.contains(&user.id) {
-        return LogsAnswer::Plain(DENIED.into());
+        return LogsAnswer::Plain(t.no_access.into());
     }
     let scope = is_group(&msg.chat).then_some(msg.chat.id);
-    match load_logs_day(scope, None).await {
+    match load_logs_day(t, scope, None).await {
         Ok(day) => LogsAnswer::Html {
             text: day.html,
             date: day.date,
@@ -572,12 +575,13 @@ fn parse_rfc3339_hms(s: &str) -> Option<String> {
 /// automatic corrections are switched off.
 async fn handle_forced(
     state: &AppState,
+    t: &Texts,
     chat_id: i64,
     args: &str,
     author: Option<(u64, String)>,
 ) -> String {
     if args.is_empty() {
-        return "Укажите текст: /l nt,y".into();
+        return t.l_usage.into();
     }
     // Manual lookups ignore both master switches (explicit request), but
     // still respect target and blocked languages.
@@ -610,7 +614,7 @@ async fn handle_forced(
             record(state, chat_id, &pair, author).await;
             render_reply(&state.cfg.reply_template, &correction.text)
         }
-        _ => "Похоже, с раскладкой здесь всё в порядке.".into(),
+        _ => t.layout_ok.into(),
     }
 }
 
@@ -626,7 +630,15 @@ async fn direct_message(state: &AppState, msg: &Message, from: &User, text: &str
         .metrics
         .messages_analyzed
         .fetch_add(1, Ordering::Relaxed);
-    let reply = handle_forced(state, msg.chat.id, text, Some((from.id, full_name(from)))).await;
+    let t = i18n::for_user(state, Some(from)).await;
+    let reply = handle_forced(
+        state,
+        t,
+        msg.chat.id,
+        text,
+        Some((from.id, full_name(from))),
+    )
+    .await;
     send_correction(state, msg.chat.id, &reply).await;
 }
 
@@ -647,13 +659,11 @@ pub async fn message(state: &AppState, msg: &Message) {
         return;
     };
 
-    // Plain-text alias for the settings menu (a word like "настройки" can
-    // never be a layout slip, so it is safe to intercept here).
-    if msg.text.as_deref().is_some_and(|t| {
-        let t = t.trim();
-        t == "настройки" || t.eq_ignore_ascii_case("settings")
-    }) {
-        super::settings::send_menu(state, &msg.chat, Some(msg.message_id), Some(from.id)).await;
+    // Plain-text alias for the settings menu, in any of the bot's languages
+    // (a word like "настройки" can never be a layout slip, so it is safe to
+    // intercept here).
+    if msg.text.as_deref().is_some_and(i18n::is_settings_word) {
+        super::settings::send_menu(state, &msg.chat, Some(msg.message_id), Some(from)).await;
         return;
     }
 
@@ -1000,17 +1010,17 @@ async fn delete_one(
 }
 
 /// Tell the author about replacement mode, unless they muted it.
-async fn notify_replacement_unless_muted(state: &AppState, chat_id: i64, user_id: u64) {
-    if !state.storage.is_replacement_muted(chat_id, user_id).await {
-        send_replacement_notification(state, chat_id, user_id).await;
+async fn notify_replacement_unless_muted(state: &AppState, chat_id: i64, author: &User) {
+    if !state.storage.is_replacement_muted(chat_id, author.id).await {
+        send_replacement_notification(state, chat_id, author).await;
     }
 }
 
 /// Tell the author the bot lacks delete rights, unless they muted notices.
 /// Most often the bot is not an admin with delete rights.
-async fn notify_delete_failed_unless_muted(state: &AppState, chat_id: i64, user_id: u64) {
-    if !state.storage.is_replacement_muted(chat_id, user_id).await {
-        send_delete_failed_notice(state, chat_id, user_id).await;
+async fn notify_delete_failed_unless_muted(state: &AppState, chat_id: i64, author: &User) {
+    if !state.storage.is_replacement_muted(chat_id, author.id).await {
+        send_delete_failed_notice(state, chat_id, author).await;
     }
 }
 
@@ -1020,12 +1030,12 @@ async fn replace_text(state: &AppState, msg: &Message, from: &User, reply: &str)
     match delete_one(state, msg.chat.id, msg.message_id).await {
         Ok(()) => {
             send_replacement(state, msg, from, reply).await;
-            notify_replacement_unless_muted(state, msg.chat.id, from.id).await;
+            notify_replacement_unless_muted(state, msg.chat.id, from).await;
             true
         }
         Err(e) => {
             warn!(error = %e, chat = msg.chat.id, "cannot delete message for replacement");
-            notify_delete_failed_unless_muted(state, msg.chat.id, from.id).await;
+            notify_delete_failed_unless_muted(state, msg.chat.id, from).await;
             false
         }
     }
@@ -1047,7 +1057,7 @@ async fn replace_media(state: &AppState, msg: &Message, from: &User, translation
     };
     match delete_one(state, msg.chat.id, msg.message_id).await {
         Ok(()) => {
-            notify_replacement_unless_muted(state, msg.chat.id, from.id).await;
+            notify_replacement_unless_muted(state, msg.chat.id, from).await;
             true
         }
         Err(e) => {
@@ -1055,7 +1065,7 @@ async fn replace_media(state: &AppState, msg: &Message, from: &User, translation
             if let Err(e) = delete_one(state, msg.chat.id, copy_id).await {
                 warn!(error = %e, chat = msg.chat.id, "rollback copy delete failed");
             }
-            notify_delete_failed_unless_muted(state, msg.chat.id, from.id).await;
+            notify_delete_failed_unless_muted(state, msg.chat.id, from).await;
             false
         }
     }
@@ -1090,20 +1100,18 @@ async fn copy_with_translation(
 /// The private (visible only to the author) notification about replacement
 /// mode, with a "don't notify again" button: an ephemeral group message
 /// (Bot API 10.3).
-async fn send_replacement_notification(state: &AppState, chat_id: i64, user_id: u64) {
-    let text = "Сообщение было в неверной раскладке, поэтому я заменил его переводом. \
-                Администратор может отключить замену в /settings.";
-    if let Err(e) = send_ephemeral(state, chat_id, user_id, text).await {
+async fn send_replacement_notification(state: &AppState, chat_id: i64, author: &User) {
+    let t = i18n::for_user(state, Some(author)).await;
+    if let Err(e) = send_ephemeral(state, t, chat_id, author.id, t.replaced).await {
         warn!(error = %e, "failed to send replacement notification");
     }
 }
 
 /// Ephemeral warning shown only to the author when the message could not be
 /// deleted (the bot is missing admin/delete rights).
-async fn send_delete_failed_notice(state: &AppState, chat_id: i64, user_id: u64) {
-    let text = "⚠️ Не могу заменить сообщение: нет права удалять сообщения. \
-                Выдайте его мне или отключите замену в /settings.";
-    if let Err(e) = send_ephemeral(state, chat_id, user_id, text).await {
+async fn send_delete_failed_notice(state: &AppState, chat_id: i64, author: &User) {
+    let t = i18n::for_user(state, Some(author)).await;
+    if let Err(e) = send_ephemeral(state, t, chat_id, author.id, t.cant_delete).await {
         warn!(error = %e, "failed to send ephemeral notice");
     }
 }
@@ -1122,12 +1130,13 @@ async fn send_delete_failed_notice(state: &AppState, chat_id: i64, user_id: u64)
 /// to the query's own message id (see `query_ephemeral_id`).
 async fn send_ephemeral(
     state: &AppState,
+    t: &Texts,
     chat_id: i64,
     user_id: u64,
     text: &str,
 ) -> Result<Option<i32>, frankenstein::Error> {
     let button = InlineKeyboardButton::builder()
-        .text("Не уведомлять снова")
+        .text(t.mute)
         .callback_data(format!("mute:{chat_id}:{user_id}"))
         .build();
     let ephemeral_id = post_ephemeral(
@@ -1148,7 +1157,7 @@ async fn send_ephemeral(
     // Patch the button so the callback carries the ephemeral id needed for
     // `deleteEphemeralMessage`.
     let button = InlineKeyboardButton::builder()
-        .text("Не уведомлять снова")
+        .text(t.mute)
         .callback_data(format!("mute:{chat_id}:{user_id}:{ephemeral_id}"))
         .build();
     let params = EditEphemeralMessageReplyMarkupParams::builder()
@@ -1208,18 +1217,12 @@ async fn post_ephemeral(
 /// One-time hello for newcomers, visible only to each of them (Bot API
 /// 10.3 ephemeral messages): what the bot does here, without a sound to
 /// the rest of the chat.
-fn welcome_text(replace: bool) -> String {
-    let mut text = String::from(
-        "Привет! Я исправляю сообщения, набранные не в той раскладке. \
-         Чтобы исправить чужое, ответьте на него /l.",
-    );
+fn welcome_text(t: &Texts, replace: bool) -> String {
     if replace {
-        text.push_str(
-            " Сообщение с неверной раскладкой удаляется, вместо него я публикую перевод \
-             с именем автора.",
-        );
+        format!("{} {}", t.welcome, t.welcome_replace)
+    } else {
+        t.welcome.to_string()
     }
-    text
 }
 
 async fn welcome_joiners(state: &AppState, chat_id: i64, is_group: bool, joiners: &[User]) {
@@ -1237,8 +1240,9 @@ async fn welcome_joiners(state: &AppState, chat_id: i64, is_group: bool, joiners
     if !settings.enabled {
         return;
     }
-    let text = welcome_text(settings.replace_messages && is_group);
     for user in humans {
+        let t = i18n::for_user(state, Some(user)).await;
+        let text = welcome_text(t, settings.replace_messages && is_group);
         if let Err(e) = post_ephemeral(state, chat_id, user.id, &text, None, None).await {
             warn!(error = %e, chat = chat_id, user = user.id, "failed to send welcome");
         }
@@ -1328,7 +1332,8 @@ async fn logs_callback(state: &AppState, q: &frankenstein::types::CallbackQuery)
         ack_query(state, q, None).await;
         return;
     }
-    let day = match load_logs_day(nav.ephemeral.then_some(nav.chat_id), Some(&nav.date)).await {
+    let t = i18n::for_user(state, Some(&q.from)).await;
+    let day = match load_logs_day(t, nav.ephemeral.then_some(nav.chat_id), Some(&nav.date)).await {
         Ok(day) => day,
         Err(toast) => {
             ack_query(state, q, Some(toast)).await;
@@ -1359,7 +1364,7 @@ async fn logs_callback(state: &AppState, q: &frankenstein::types::CallbackQuery)
             && !is_not_modified(&e)
         {
             warn!(error = %e, "failed to switch logs day");
-            ack_query(state, q, Some("Не удалось обновить.")).await;
+            ack_query(state, q, Some(t.refresh_failed)).await;
             return;
         }
     } else {
@@ -1378,7 +1383,7 @@ async fn logs_callback(state: &AppState, q: &frankenstein::types::CallbackQuery)
             && !is_not_modified(&e)
         {
             warn!(error = %e, "failed to switch logs day");
-            ack_query(state, q, Some("Не удалось обновить.")).await;
+            ack_query(state, q, Some(t.refresh_failed)).await;
             return;
         }
     }
@@ -1408,7 +1413,7 @@ fn query_ephemeral_id(q: &frankenstein::types::CallbackQuery) -> Option<i32> {
     }
 }
 
-/// Callback for the "Не уведомлять снова" button on the replacement-mode
+/// Callback for the "don't notify again" button on the replacement-mode
 /// notification (ephemeral message): mutes the notification for this user
 /// in this chat and deletes the notification message.
 pub async fn mute_replacement_callback(state: &AppState, q: &frankenstein::types::CallbackQuery) {
@@ -1423,6 +1428,7 @@ pub async fn mute_replacement_callback(state: &AppState, q: &frankenstein::types
         return;
     };
     state.metrics.note_callback("mute");
+    let t = i18n::for_user(state, Some(&q.from)).await;
     // The ephemeral notice is visible only to its receiver; ignore presses
     // from anyone else so one user cannot mute another.
     if q.from.id != user_id {
@@ -1434,7 +1440,7 @@ pub async fn mute_replacement_callback(state: &AppState, q: &frankenstein::types
         warn!(error = %e, "mute_replacement failed");
         // Don't claim success when the mute didn't persist, otherwise the
         // button looks working while notices keep coming.
-        ack_query(state, q, Some("⚠️ Не удалось сохранить настройку")).await;
+        ack_query(state, q, Some(t.save_failed)).await;
         return;
     }
     // Delete the ephemeral notification itself via `deleteEphemeralMessage`
@@ -1444,7 +1450,7 @@ pub async fn mute_replacement_callback(state: &AppState, q: &frankenstein::types
     }
     let params = AnswerCallbackQueryParams::builder()
         .callback_query_id(q.id.clone())
-        .text("Больше не буду уведомлять")
+        .text(t.muted)
         .build();
     if let Err(e) = state.api.answer_callback_query(&params).await {
         warn!(error = %e, "answer_callback_query failed");
@@ -1461,13 +1467,6 @@ fn render_reply(template: &str, translation: &str) -> String {
     }
 }
 
-/// `/start` pitch for a private chat: what the bot does in one glance.
-const INTRO_HTML: &str = "<b>Забыли переключить раскладку? Исправлю.</b>\n\n\
-     <code>z pfvtnbk</code> → я заметил\n\
-     <code>руддщ цщкдв</code> → hello world\n\n\
-     Пришлите такой текст сюда. А в группе я всё сделаю сам: добавьте меня \
-     и разрешите удалять сообщения.";
-
 /// Ask Telegram for the delete right right in the "add to group" dialog. An
 /// administrator bot also sees every message, so BotFather's privacy mode
 /// needs no setup.
@@ -1475,11 +1474,13 @@ fn add_to_group_url(username: &str) -> String {
     format!("https://t.me/{username}?startgroup=true&admin=delete_messages")
 }
 
-async fn send_intro(state: &AppState, chat_id: i64, intro: bool) {
+/// The pitch with two examples for `/start` in a private chat, the manual
+/// everywhere else.
+async fn send_intro(state: &AppState, t: &Texts, chat_id: i64, intro: bool) {
     let text = if intro {
-        INTRO_HTML.to_string()
+        t.intro_html()
     } else {
-        help_html()
+        fill(t.help_html, Lang::all_codes())
     };
     let mut params = SendMessageParams::builder()
         .chat_id(chat_id)
@@ -1488,7 +1489,7 @@ async fn send_intro(state: &AppState, chat_id: i64, intro: bool) {
         .build();
     if intro && let Some(username) = state.bot_username.as_deref() {
         let button = InlineKeyboardButton::builder()
-            .text("Добавить в группу")
+            .text(t.add_to_group)
             .url(add_to_group_url(username))
             .build();
         params.reply_markup = Some(ReplyMarkup::InlineKeyboardMarkup(InlineKeyboardMarkup {
@@ -1500,22 +1501,6 @@ async fn send_intro(state: &AppState, chat_id: i64, intro: bool) {
         warn!(error = %e, "failed to send intro");
         state.metrics.note_send_error();
     }
-}
-
-fn help_html() -> String {
-    "<b>В группе</b>\n\
-     Удаляю сообщение в неверной раскладке и публикую перевод с именем автора. \
-     Для этого сделайте меня администратором с правом удалять сообщения. \
-     Если замена выключена в /settings, просто пишу перевод следом.\n\n\
-     <b>В личке</b>\n\
-     Пришлите любой текст, отвечу переводом.\n\n\
-     <b>Команды</b>\n\
-     /l — исправить текст после команды или сообщение, на которое вы отвечаете\n\
-     /settings — языки, замена сообщений, статистика\n\
-     /on и /off — включить или выключить меня в чате\n\n\
-     Менять настройки группы могут только администраторы.\n\
-     Раскладки: {langs}."
-        .replace("{langs}", Lang::all_codes())
 }
 
 #[cfg(test)]
@@ -1726,7 +1711,9 @@ mod tests {
         );
 
         // Both notice kinds patch the button with the assigned ephemeral id.
-        let id = send_ephemeral(&state, -1001, 42, "notice").await.unwrap();
+        let id = send_ephemeral(&state, i18n::texts(Lang::Ru), -1001, 42, "notice")
+            .await
+            .unwrap();
         assert_eq!(id, Some(77));
         let edits: Vec<serde_json::Value> = edit_bodies.lock().unwrap().clone();
         assert_eq!(edits.len(), 1, "{edits:?}");
@@ -1754,7 +1741,7 @@ mod tests {
             answers[0]["text"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("не буду уведомлять"),
+                .contains(i18n::texts(Lang::En).muted),
             "{answers:?}"
         );
 
@@ -2016,7 +2003,7 @@ mod tests {
             "{snapshot:?}"
         );
         let denied = snapshot[4]["text"].as_str().expect("text is a string");
-        assert!(denied.contains("Нет доступа"), "{denied}");
+        assert_eq!(denied, i18n::texts(Lang::En).no_access);
         assert!(!denied.contains("<pre>"), "{denied}");
 
         // Blocked source layout: "ріба" is Russian typed in the Ukrainian
@@ -2084,9 +2071,9 @@ mod tests {
         assert!(!is_day_suffix("keyread.log"));
         // Shape only: impossible dates pass here, day_label rejects them.
         assert!(is_day_suffix("2026-13-40"));
-        assert_eq!(day_label("2026-10-07"), "7 окт");
-        assert_eq!(day_label("2026-01-01"), "1 янв");
-        assert_eq!(day_label("2026-05-23"), "23 мая");
+        assert_eq!(day_label("2026-10-07"), "7.10");
+        assert_eq!(day_label("2026-01-01"), "1.01");
+        assert_eq!(day_label("2026-05-23"), "23.05");
         assert_eq!(day_label("2026-13-40"), "2026-13-40");
         assert_eq!(day_label("garbage"), "garbage");
     }
@@ -2106,12 +2093,12 @@ mod tests {
             row[0].callback_data.as_deref(),
             Some("logs:d:7:7:2026-10-04")
         );
-        assert!(row[0].text.contains("4 окт"), "{}", row[0].text);
+        assert!(row[0].text.contains("4.10"), "{}", row[0].text);
         assert_eq!(
             row[1].callback_data.as_deref(),
             Some("logs:d:7:7:2026-10-06")
         );
-        assert!(row[1].text.contains("6 окт"), "{}", row[1].text);
+        assert!(row[1].text.contains("6.10"), "{}", row[1].text);
         // Edges have a single neighbor; a single day has no keyboard.
         let first = logs_keyboard(false, 7, 7, 0, &days, "2026-10-04").unwrap();
         assert_eq!(first.inline_keyboard[0].len(), 1);
@@ -2301,10 +2288,10 @@ mod tests {
 
     #[test]
     fn welcome_text_mentions_replacement_only_where_on() {
-        let plain = welcome_text(false);
+        let plain = welcome_text(i18n::texts(Lang::Ru), false);
         assert!(plain.contains("/l"), "{plain}");
         assert!(!plain.contains("удаляется"), "{plain}");
-        let replace = welcome_text(true);
+        let replace = welcome_text(i18n::texts(Lang::Ru), true);
         assert!(replace.contains("удаляется"), "{replace}");
     }
 
@@ -2397,5 +2384,121 @@ mod tests {
         );
         assert!(caption.contains(&"x".repeat(996)), "{caption}");
         assert!(!caption.contains(&"x".repeat(997)), "{caption}");
+    }
+
+    /// A bot state wired to a local Telegram stand-in that accepts every
+    /// call and records it as `(method, body)`.
+    async fn recording_state(
+        name: &str,
+    ) -> (
+        AppState,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+    ) {
+        use crate::detection::{DetectionConfig, Engine};
+        let calls: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
+            Default::default();
+        let recorded = calls.clone();
+        let app =
+            axum::Router::new().fallback(move |uri: axum::http::Uri, body: axum::body::Bytes| {
+                let recorded = recorded.clone();
+                async move {
+                    let method = uri.path().trim_start_matches('/').to_string();
+                    let result = match method.as_str() {
+                        "getMyDescription" => serde_json::json!({"description": ""}),
+                        "getMyShortDescription" => serde_json::json!({"short_description": ""}),
+                        "sendMessage" => serde_json::json!({
+                            "message_id": 1, "date": 1, "chat": {"id": 1, "type": "private"}
+                        }),
+                        _ => serde_json::json!(true),
+                    };
+                    let body = serde_json::from_slice(&body).unwrap_or_default();
+                    recorded.lock().unwrap().push((method, body));
+                    axum::Json(serde_json::json!({"ok": true, "result": result}))
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = std::env::temp_dir().join(format!("keyread-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = crate::config::Config {
+            bot_token: "test".to_string(),
+            db_path: dir.join("test.db"),
+            enabled_langs: vec![Lang::Ru],
+            reply_template: "{translation}".to_string(),
+            threshold_nats: 1.0,
+            health_port: 0,
+            admin_ids: Vec::new(),
+        };
+        let storage = crate::storage::Storage::open(&cfg.db_path).await.unwrap();
+        let state = AppState::new(
+            cfg,
+            frankenstein::client_reqwest::Bot::new_url(format!("http://{addr}")),
+            Some("keyreadbot".to_string()),
+            Engine::new(DetectionConfig::default(), vec![Lang::Ru]),
+            storage,
+            Default::default(),
+        );
+        (state, calls)
+    }
+
+    #[tokio::test]
+    async fn first_message_speaks_the_language_of_the_user() {
+        let (state, calls) = recording_state("start").await;
+        let start = |id: u64, code: Option<&str>| -> Message {
+            let mut from = serde_json::json!({"id": id, "is_bot": false, "first_name": "U"});
+            if let Some(code) = code {
+                from["language_code"] = code.into();
+            }
+            serde_json::from_value(serde_json::json!({
+                "message_id": 1, "date": 1, "text": "/start", "from": from,
+                "chat": {"id": id, "type": "private"}
+            }))
+            .unwrap()
+        };
+        // User 5 has a German app but picked Italian in the settings.
+        state
+            .storage
+            .set_user_bot_lang(5, Some(Lang::It))
+            .await
+            .unwrap();
+        let cases = [
+            (1, Some("de"), Lang::De),
+            (2, Some("uk"), Lang::Uk),
+            (3, Some("pt-br"), Lang::En),
+            (4, None, Lang::En),
+            (5, Some("de"), Lang::It),
+        ];
+        for (id, code, _) in cases {
+            update(&state, &start(id, code)).await;
+        }
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), cases.len(), "{calls:?}");
+        for ((method, body), (_, code, lang)) in calls.iter().zip(cases) {
+            let t = i18n::texts(lang);
+            assert_eq!(method, "sendMessage");
+            assert_eq!(body["text"], t.intro_html(), "{code:?}");
+            assert_eq!(
+                body["reply_markup"]["inline_keyboard"][0][0]["text"], t.add_to_group,
+                "{code:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_is_published_in_every_language() {
+        let (state, calls) = recording_state("profile").await;
+        commands::sync_profile(&state).await;
+        let calls = calls.lock().unwrap();
+        for method in ["setMyCommands", "setMyDescription", "setMyShortDescription"] {
+            let mut codes: Vec<&str> = calls
+                .iter()
+                .filter(|(m, _)| m == method)
+                .map(|(_, body)| body["language_code"].as_str().unwrap_or("default"))
+                .collect();
+            codes.sort();
+            let all = ["de", "default", "en", "es", "fr", "he", "it", "ru", "uk"];
+            assert_eq!(codes, all, "{method}");
+        }
     }
 }

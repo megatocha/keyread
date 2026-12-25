@@ -4,8 +4,15 @@
 
 use frankenstein::AsyncTelegramApi;
 use frankenstein::client_reqwest::Bot;
+use frankenstein::methods::{
+    GetMyDescriptionParams, GetMyShortDescriptionParams, SetMyCommandsParams,
+    SetMyDescriptionParams, SetMyShortDescriptionParams,
+};
+use frankenstein::types::BotCommand;
 use tracing::warn;
 
+use crate::i18n::{Texts, texts};
+use crate::layouts::{ALL_LANGS, Lang};
 use crate::state::AppState;
 
 use super::send_with_retry;
@@ -57,31 +64,80 @@ pub fn parse_command(text: &str, bot_username: Option<&str>) -> Option<Command> 
     }
 }
 
-/// Register the bot's command list in the Telegram UI.
-pub async fn set_my_commands(state: &AppState) {
-    let mk =
-        |command: &str, description: &str, is_ephemeral: bool| frankenstein::types::BotCommand {
-            command: command.to_string(),
-            description: description.to_string(),
-            is_ephemeral: Some(is_ephemeral),
-        };
-    let commands = vec![
-        mk(
-            "l",
-            "исправить текст или сообщение, на которое отвечаете",
-            true,
-        ),
-        mk("settings", "языки, замена сообщений, статистика", false),
-        mk("on", "включить исправление в этом чате", false),
-        mk("off", "выключить исправление в этом чате", false),
-        mk("help", "как пользоваться", false),
-    ];
-    let params = frankenstein::methods::SetMyCommandsParams::builder()
-        .commands(commands)
-        .build();
-    if let Err(e) = send_with_retry("set commands", || state.api.set_my_commands(&params)).await {
-        warn!(error = %e, "set_my_commands failed; continuing");
+/// Bring the command menu and the profile texts in Telegram up to date with
+/// `i18n`, in every language. Telegram shows each user the variant of their
+/// app language; English is the variant for everyone else.
+pub async fn sync_profile(state: &AppState) {
+    let variants = std::iter::once((None, texts(Lang::En)))
+        .chain(ALL_LANGS.map(|l| (Some(l.code().to_string()), texts(l))));
+    for (code, t) in variants {
+        let lang = code.as_deref().unwrap_or("default");
+        let commands = SetMyCommandsParams::builder()
+            .commands(command_menu(t))
+            .maybe_language_code(code.clone())
+            .build();
+        if let Err(e) =
+            send_with_retry("set commands", || state.api.set_my_commands(&commands)).await
+        {
+            warn!(error = %e, lang, "set_my_commands failed; continuing");
+        }
+        if let Err(e) = sync_about(state, code.clone(), t).await {
+            warn!(error = %e, lang, "profile texts not updated; continuing");
+        }
     }
+}
+
+/// Profile texts change rarely and Telegram limits how often they may be
+/// set, so only the ones that differ are sent.
+async fn sync_about(
+    state: &AppState,
+    code: Option<String>,
+    t: &Texts,
+) -> Result<(), frankenstein::Error> {
+    let get = GetMyDescriptionParams::builder()
+        .maybe_language_code(code.clone())
+        .build();
+    let now = send_with_retry("get description", || state.api.get_my_description(&get)).await?;
+    if now.result.description != t.about() {
+        let set = SetMyDescriptionParams::builder()
+            .description(t.about())
+            .maybe_language_code(code.clone())
+            .build();
+        send_with_retry("set description", || state.api.set_my_description(&set)).await?;
+    }
+    let get = GetMyShortDescriptionParams::builder()
+        .maybe_language_code(code.clone())
+        .build();
+    let now = send_with_retry("get short description", || {
+        state.api.get_my_short_description(&get)
+    })
+    .await?;
+    if now.result.short_description != t.short_about() {
+        let set = SetMyShortDescriptionParams::builder()
+            .short_description(t.short_about())
+            .maybe_language_code(code)
+            .build();
+        send_with_retry("set short description", || {
+            state.api.set_my_short_description(&set)
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+fn command_menu(t: &Texts) -> Vec<BotCommand> {
+    let mk = |command: &str, description: &str, is_ephemeral: bool| BotCommand {
+        command: command.to_string(),
+        description: description.to_string(),
+        is_ephemeral: Some(is_ephemeral),
+    };
+    vec![
+        mk("l", t.cmd_l, true),
+        mk("settings", t.cmd_settings, false),
+        mk("on", t.cmd_on, false),
+        mk("off", t.cmd_off, false),
+        mk("help", t.cmd_help, false),
+    ]
 }
 
 /// Fetch the bot's own @username via `getMe`. Fails on an invalid token -

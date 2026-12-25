@@ -6,6 +6,7 @@ mod config;
 mod detection;
 mod dictionary;
 mod health;
+mod i18n;
 mod layouts;
 mod scorer;
 mod state;

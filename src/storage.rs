@@ -46,6 +46,8 @@ pub struct UserSettings {
     pub langs: Option<Vec<Lang>>,
     /// Personal blocklist; unioned with the chat blocklist.
     pub blocked: Vec<Lang>,
+    /// Interface language; `None` = the language of their Telegram.
+    pub bot_lang: Option<Lang>,
 }
 
 impl Default for UserSettings {
@@ -54,6 +56,7 @@ impl Default for UserSettings {
             enabled: true,
             langs: None,
             blocked: Vec::new(),
+            bot_lang: None,
         }
     }
 }
@@ -155,12 +158,14 @@ impl Storage {
 
     /// Personal settings of a user; missing row = defaults.
     pub async fn user_settings(&self, user_id: u64) -> anyhow::Result<UserSettings> {
-        let row: Option<(i64, Option<String>, Option<String>)> =
-            sqlx::query_as("SELECT enabled, langs, blocked FROM user_settings WHERE user_id = ?")
-                .bind(user_id as i64)
-                .fetch_optional(&self.pool)
-                .await?;
-        let Some((enabled, langs, blocked)) = row else {
+        type Row = (i64, Option<String>, Option<String>, Option<String>);
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT enabled, langs, blocked, bot_lang FROM user_settings WHERE user_id = ?",
+        )
+        .bind(user_id as i64)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((enabled, langs, blocked, bot_lang)) = row else {
             return Ok(UserSettings::default());
         };
         let langs = match langs {
@@ -175,7 +180,21 @@ impl Storage {
             enabled: enabled != 0,
             langs,
             blocked: parse_lang_csv(blocked)?,
+            bot_lang: bot_lang.as_deref().map(Lang::from_str).transpose()?,
         })
+    }
+
+    /// `None` goes back to the language of the user's Telegram.
+    pub async fn set_user_bot_lang(&self, user_id: u64, lang: Option<Lang>) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO user_settings (user_id, bot_lang) VALUES (?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET bot_lang = excluded.bot_lang",
+        )
+        .bind(user_id as i64)
+        .bind(lang.map(Lang::code))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Store the personal master switch.
@@ -475,14 +494,18 @@ mod tests {
         st.set_user_enabled(user, false).await.unwrap();
         st.set_user_langs(user, Some(&[Lang::Uk])).await.unwrap();
         st.set_user_blocked(user, &[Lang::He]).await.unwrap();
+        st.set_user_bot_lang(user, Some(Lang::De)).await.unwrap();
         assert_eq!(
             st.user_settings(user).await.unwrap(),
             UserSettings {
                 enabled: false,
                 langs: Some(vec![Lang::Uk]),
                 blocked: vec![Lang::He],
+                bot_lang: Some(Lang::De),
             }
         );
+        st.set_user_bot_lang(user, None).await.unwrap();
+        assert_eq!(st.user_settings(user).await.unwrap().bot_lang, None);
 
         // Chat blocklist round-trips too.
         let chat = 42;
