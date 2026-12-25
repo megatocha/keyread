@@ -5,16 +5,17 @@
   <style>
     .keyread-logo { cursor: pointer; overflow: visible; touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; }
     .keyread-logo .hit { fill: transparent; }
-    /* У всех частей одно время и одна кривая, поэтому буква меняется цельно. */
-    .keyread-logo .face, .keyread-logo .part { transition: transform .36s cubic-bezier(.35, 0, .15, 1), stroke-dasharray .36s cubic-bezier(.35, 0, .15, 1); }
+    .keyread-logo .face { transition: transform .4s cubic-bezier(.25, .8, .3, 1); }
+    /* Кривая быстрая в начале: угол чёрной части раскрывается с первого кадра, а не в конце. */
+    .keyread-logo .part { transition: transform .26s cubic-bezier(.15, .7, .3, 1), stroke-dasharray .26s cubic-bezier(.15, .7, .3, 1); }
     .keyread-logo .stem { stroke-dasharray: 84 200; transform: translate(94.5px, 83px) rotate(90deg); }
     .keyread-logo .up { stroke-dasharray: 57 200; transform: translate(122.9px, 125px) rotate(-47.4deg); }
     .keyread-logo .down { stroke-dasharray: 57 200; transform: translate(122.9px, 125px) rotate(47.4deg); }
     @media (hover: hover) {
-      .keyread-logo:hover .face { transform: translateY(-4px); }
+      .keyread-logo:hover .face { transform: translateY(-6px); }
     }
-    .keyread-logo:active .face, .keyread-logo:active .part { transition-duration: .22s; }
-    .keyread-logo:active .face { transform: translateY(9px); }
+    .keyread-logo:active .face { transform: translateY(11px); transition: transform .12s cubic-bezier(.2, 0, .2, 1); }
+    .keyread-logo:active .part { transition-duration: .18s; }
     .keyread-logo:active .stem { stroke-dasharray: 92 200; transform: translate(128px, 83px) rotate(114.3deg); }
     .keyread-logo:active .up { stroke-dasharray: 46 200; transform: translate(147px, 125px) rotate(-114.3deg); }
     .keyread-logo:active .down { stroke-dasharray: 46 200; transform: translate(147px, 125px) rotate(65.7deg); }
