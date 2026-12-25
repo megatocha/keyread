@@ -40,4 +40,5 @@ cargo test score_diagnostics -- --nocapture
 1. Add it to `enum Lang` and describe its keys in `src/layouts.rs`, relative to US QWERTY.
 2. Put the dictionary into `dictionaries/<code>.txt`: a word and its frequency per line, the most frequent first. `scripts/prepare_dicts.py` downloads and cleans [FrequencyWords](https://github.com/hermitdave/FrequencyWords).
 3. Connect the file in `src/dictionary.rs`.
-4. Add tests to `src/layouts.rs` and `src/detection.rs`.
+4. Translate the bot itself: copy `src/i18n/en.rs`, translate it and connect it in `src/i18n/mod.rs`. A missing text doesn't compile, and the tests check the placeholders, Telegram's length limits and that the engine really fixes both examples.
+5. Add tests to `src/layouts.rs` and `src/detection.rs`.

@@ -16,7 +16,7 @@
   </picture>
 </p>
 
-<p align="center"><b>English</b> · <a href="README.ru.md">Русский</a> · <a href="README.uk.md">Українська</a></p>
+<p align="center"><b>English</b> · <a href="README.ru.md">Русский</a> · <a href="README.uk.md">Українська</a> · <a href="README.de.md">Deutsch</a></p>
 
 <p align="center">
   <picture>
@@ -45,8 +45,9 @@
 - In a group it deletes the message typed in the wrong layout and posts the right text with the author's name. Replies, photos and captions stay in place.
 - It fixes mixed text too: `и z pfvtnbk` becomes `и я заметил`.
 - It leaves links, code and commands alone, and stays silent when it isn't sure.
-- In a private chat it translates everything you send.
-- `/settings` has buttons for languages, replacing and statistics, including who forgets to switch most often.
+- In a private chat it fixes everything you send.
+- It speaks eight languages and starts with the one your Telegram uses. You can pick another in `/settings` in a private chat.
+- `/settings` also has buttons for the languages it corrects, for replacing, and statistics, including who forgets to switch most often.
 
 | Typed | Meant | Layouts |
 | --- | --- | --- |
@@ -55,12 +56,10 @@
 | `ljgjvjue lzre.` | допомогу дякую | English → Ukrainian |
 | `yzlinder` | zylinder | English → German |
 
-The bot's own menus and answers are in Russian for now.
-
 ## How to start
 
 1. [Add the bot to a group](https://t.me/keyreadbot?startgroup=true&admin=delete_messages). Telegram will ask to make it an administrator with the right to delete messages: without it the bot can't see and replace messages.
-2. That's all. To only get the translation as a separate message, turn off "Замена" in `/settings`.
+2. That's all. To only get the right text as a separate message, turn off “Replacing” in `/settings`.
 
 | Command | What it does |
 | --- | --- |
@@ -86,8 +85,8 @@ More about it in [CONTRIBUTING.md](CONTRIBUTING.md#how-detection-works).
 ## Privacy
 
 - Text is analyzed inside the bot and isn't sent anywhere except back to Telegram.
-- The database has chat settings, counters, and the names of those who were corrected, for the statistics.
-- When the bot corrects a message in a group, it writes the original and the translation to its log, up to 200 characters each, with the chat and user numbers. @keyreadbot keeps this log for 60 days to find false corrections. Messages it didn't correct are not logged.
+- The database has chat settings, the language you picked, counters, and the names of those who were corrected, for the statistics.
+- When the bot corrects a message in a group, it writes the original and the corrected text to its log, up to 200 characters each, with the chat and user numbers. @keyreadbot keeps this log for 60 days to find false corrections. Messages it didn't correct are not logged.
 
 ## Run your own
 
@@ -100,10 +99,12 @@ cp .env.example .env   # put BOT_TOKEN here
 docker compose up -d --build
 ```
 
+At every start the bot fills in its command menu, description and short description in all eight languages, so there is no need to set them in @BotFather: your own texts would be overwritten.
+
 | Variable | Default | What it is |
 | --- | --- | --- |
 | `BOT_TOKEN` | required | Token from @BotFather |
-| `ENABLED_LANGS` | all | Languages to translate into, separated by commas |
+| `ENABLED_LANGS` | all | Languages to correct into, separated by commas |
 | `REPLY_TEMPLATE` | `🔄 {translation}` | How the answer looks |
 | `CONFIDENCE_THRESHOLD` | `1.0` | Higher means fewer, more certain corrections |
 | `DB_PATH` | `data/keyread.db` | SQLite file |
