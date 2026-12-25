@@ -56,8 +56,15 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
         super::settings::send_menu(state, &msg.chat, Some(msg.message_id), invoker).await;
         return;
     }
+    if matches!(cmd, Command::Start | Command::Help) {
+        // The short pitch with the "add to group" button only makes sense in
+        // a private chat; a group that already has the bot gets the manual.
+        let intro = matches!(cmd, Command::Start) && is_private(&msg.chat);
+        send_intro(state, chat_id, intro).await;
+        return;
+    }
     let answer = match cmd {
-        Command::Start | Command::Help => Ok(help_text()),
+        Command::Start | Command::Help => unreachable!("handled above"),
         Command::On | Command::Off => {
             // /on and /off change chat settings, administrators only.
             if !can_change_settings(state, msg).await {
@@ -66,9 +73,9 @@ pub async fn command(state: &AppState, msg: &Message, cmd: Command) {
                 let on = matches!(cmd, Command::On);
                 match state.storage.set_enabled(chat_id, on).await {
                     Ok(()) => Ok(if on {
-                        "✅ Включено: буду подсказывать переводы раскладки в этом чате.".into()
+                        "Включено. Исправляю раскладку в этом чате.".into()
                     } else {
-                        "🔕 Выключено: больше не пишу в этом чате (/on чтобы вернуть).".into()
+                        "Выключено. Вернуть: /on".into()
                     }),
                     Err(e) => {
                         warn!(error = %e, "set_enabled failed");
@@ -209,10 +216,10 @@ async fn handle_l(state: &AppState, msg: &Message, args: &str) -> Result<String,
         return Ok(handle_forced(state, msg.chat.id, args, author).await);
     }
     let Some(replied) = msg.reply_to_message.as_deref() else {
-        return Ok("Укажите текст после /l или ответьте командой /l на сообщение.".into());
+        return Ok("Напишите текст после /l или ответьте командой /l на сообщение.".into());
     };
     let Some(text) = replied.text.clone().or_else(|| replied.caption.clone()) else {
-        return Ok("↩️ Отвечайте на текстовое сообщение или фото с подписью.".into());
+        return Ok("В этом сообщении нет текста. Ответьте на текст или на фото с подписью.".into());
     };
     Ok(handle_forced(state, msg.chat.id, &text, author).await)
 }
@@ -603,7 +610,7 @@ async fn handle_forced(
             record(state, chat_id, &pair, author).await;
             render_reply(&state.cfg.reply_template, &correction.text)
         }
-        _ => "🤔 Не смог подобрать раскладку: текст уже выглядит осмысленным.".into(),
+        _ => "Похоже, с раскладкой здесь всё в порядке.".into(),
     }
 }
 
@@ -1084,9 +1091,8 @@ async fn copy_with_translation(
 /// mode, with a "don't notify again" button: an ephemeral group message
 /// (Bot API 10.3).
 async fn send_replacement_notification(state: &AppState, chat_id: i64, user_id: u64) {
-    let text = "В этом чате включен режим перевода с заменой сообщений. \
-                Это значит, что ваше сообщение удалено, но переведено ботом. \
-                Администратор чата может отключить эту функцию в настройках.";
+    let text = "Сообщение было в неверной раскладке, поэтому я заменил его переводом. \
+                Администратор может отключить замену в /settings.";
     if let Err(e) = send_ephemeral(state, chat_id, user_id, text).await {
         warn!(error = %e, "failed to send replacement notification");
     }
@@ -1095,9 +1101,8 @@ async fn send_replacement_notification(state: &AppState, chat_id: i64, user_id: 
 /// Ephemeral warning shown only to the author when the message could not be
 /// deleted (the bot is missing admin/delete rights).
 async fn send_delete_failed_notice(state: &AppState, chat_id: i64, user_id: u64) {
-    let text = "⚠️ Включен режим замены, но я не могу удалять сообщения: \
-                сделайте меня администратором с правом удаления \
-                или отключите замену в /settings.";
+    let text = "⚠️ Не могу заменить сообщение: нет права удалять сообщения. \
+                Выдайте его мне или отключите замену в /settings.";
     if let Err(e) = send_ephemeral(state, chat_id, user_id, text).await {
         warn!(error = %e, "failed to send ephemeral notice");
     }
@@ -1205,13 +1210,13 @@ async fn post_ephemeral(
 /// the rest of the chat.
 fn welcome_text(replace: bool) -> String {
     let mut text = String::from(
-        "👋 Привет! Я замечаю сообщения в неверной раскладке и тихо присылаю перевод. \
-         Ручной перевод: /l текст или ответь /l на сообщение.",
+        "Привет! Я исправляю сообщения, набранные не в той раскладке. \
+         Чтобы исправить чужое, ответьте на него /l.",
     );
     if replace {
         text.push_str(
-            " В этом чате включена замена: сообщение с неверной раскладкой удаляется, \
-             а я публикую перевод.",
+            " Сообщение с неверной раскладкой удаляется, вместо него я публикую перевод \
+             с именем автора.",
         );
     }
     text
@@ -1439,7 +1444,7 @@ pub async fn mute_replacement_callback(state: &AppState, q: &frankenstein::types
     }
     let params = AnswerCallbackQueryParams::builder()
         .callback_query_id(q.id.clone())
-        .text("🔕 Больше не уведомлять")
+        .text("Больше не буду уведомлять")
         .build();
     if let Err(e) = state.api.answer_callback_query(&params).await {
         warn!(error = %e, "answer_callback_query failed");
@@ -1456,26 +1461,74 @@ fn render_reply(template: &str, translation: &str) -> String {
     }
 }
 
-fn help_text() -> String {
-    "🔎 Я замечаю, когда текст набран в неверной раскладке клавиатуры, и отвечаю переводом.\n\n\
-     Например: «z pfvtnbk» → «я заметил», «руддщ» → «hello».\n\n\
-     Поддерживаемые языки: {langs}.\n\n\
-     Команды:\n\
-     /l текст: перевести вручную; можно ответить /l на сообщение\n\
-     /settings: настройки чата (кнопки, только для админов)\n\
-     /on: включить в этом чате\n\
-     /off: выключить в этом чате\n\n\
-     В личке переводит сразу любое сообщение, как /l, без команды.\n\n\
-     Ответы приходят обычным сообщением без уведомления. По умолчанию включена \
-     замена: сообщение с неверной раскладкой удаляется, а бот публикует перевод.\
-     \n\nВ группах мне нужно разрешение видеть все \
-     сообщения (в @BotFather: /setprivacy → Disable), или сделайте меня админом."
+/// `/start` pitch for a private chat: what the bot does in one glance.
+const INTRO_HTML: &str = "<b>Забыли переключить раскладку? Исправлю.</b>\n\n\
+     <code>z pfvtnbk</code> → я заметил\n\
+     <code>руддщ цщкдв</code> → hello world\n\n\
+     Пришлите такой текст сюда. А в группе я всё сделаю сам: добавьте меня \
+     и разрешите удалять сообщения.";
+
+/// Ask Telegram for the delete right right in the "add to group" dialog. An
+/// administrator bot also sees every message, so BotFather's privacy mode
+/// needs no setup.
+fn add_to_group_url(username: &str) -> String {
+    format!("https://t.me/{username}?startgroup=true&admin=delete_messages")
+}
+
+async fn send_intro(state: &AppState, chat_id: i64, intro: bool) {
+    let text = if intro {
+        INTRO_HTML.to_string()
+    } else {
+        help_html()
+    };
+    let mut params = SendMessageParams::builder()
+        .chat_id(chat_id)
+        .text(text)
+        .parse_mode(ParseMode::Html)
+        .build();
+    if intro && let Some(username) = state.bot_username.as_deref() {
+        let button = InlineKeyboardButton::builder()
+            .text("Добавить в группу")
+            .url(add_to_group_url(username))
+            .build();
+        params.reply_markup = Some(ReplyMarkup::InlineKeyboardMarkup(InlineKeyboardMarkup {
+            inline_keyboard: vec![vec![button]],
+            force_reply: None,
+        }));
+    }
+    if let Err(e) = send_with_retry("intro", || state.api.send_message(&params)).await {
+        warn!(error = %e, "failed to send intro");
+        state.metrics.note_send_error();
+    }
+}
+
+fn help_html() -> String {
+    "<b>В группе</b>\n\
+     Удаляю сообщение в неверной раскладке и публикую перевод с именем автора. \
+     Для этого сделайте меня администратором с правом удалять сообщения. \
+     Если замена выключена в /settings, просто пишу перевод следом.\n\n\
+     <b>В личке</b>\n\
+     Пришлите любой текст, отвечу переводом.\n\n\
+     <b>Команды</b>\n\
+     /l — исправить текст после команды или сообщение, на которое вы отвечаете\n\
+     /settings — языки, замена сообщений, статистика\n\
+     /on и /off — включить или выключить меня в чате\n\n\
+     Менять настройки группы могут только администраторы.\n\
+     Раскладки: {langs}."
         .replace("{langs}", Lang::all_codes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_link_asks_for_delete_rights() {
+        assert_eq!(
+            add_to_group_url("keyreadbot"),
+            "https://t.me/keyreadbot?startgroup=true&admin=delete_messages"
+        );
+    }
 
     #[test]
     fn parse_mute_data_accepts_old_and_new_format() {
@@ -1701,7 +1754,7 @@ mod tests {
             answers[0]["text"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("не уведомлять"),
+                .contains("не буду уведомлять"),
             "{answers:?}"
         );
 

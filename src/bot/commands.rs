@@ -66,20 +66,15 @@ pub async fn set_my_commands(state: &AppState) {
             is_ephemeral: Some(is_ephemeral),
         };
     let commands = vec![
-        mk("start", "что делает этот бот", false),
-        mk("help", "справка", false),
         mk(
             "l",
-            "перевести вручную: /l nt,y или ответьте /l на сообщение",
+            "исправить текст или сообщение, на которое отвечаете",
             true,
         ),
-        mk(
-            "settings",
-            "настройки чата (кнопки, только для админов)",
-            false,
-        ),
-        mk("on", "включить исправление раскладки в этом чате", false),
+        mk("settings", "языки, замена сообщений, статистика", false),
+        mk("on", "включить исправление в этом чате", false),
         mk("off", "выключить исправление в этом чате", false),
+        mk("help", "как пользоваться", false),
     ];
     let params = frankenstein::methods::SetMyCommandsParams::builder()
         .commands(commands)

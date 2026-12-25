@@ -68,14 +68,14 @@ impl From<&UserSettings> for MenuData {
 
 fn lang_label(lang: Lang) -> &'static str {
     match lang {
-        Lang::En => "🇬🇧 en",
-        Lang::Ru => "🇷🇺 ru",
-        Lang::Uk => "🇺🇦 uk",
-        Lang::De => "🇩🇪 de",
-        Lang::Fr => "🇫🇷 fr",
-        Lang::Es => "🇪🇸 es",
-        Lang::It => "🇮🇹 it",
-        Lang::He => "🇮🇱 he",
+        Lang::En => "English",
+        Lang::Ru => "Русский",
+        Lang::Uk => "Українська",
+        Lang::De => "Deutsch",
+        Lang::Fr => "Français",
+        Lang::Es => "Español",
+        Lang::It => "Italiano",
+        Lang::He => "עברית",
     }
 }
 
@@ -284,24 +284,24 @@ pub async fn send_menu(state: &AppState, chat: &Chat, reply_to: Option<i32>, inv
 fn root_html(menu: &MenuData, enabled: &[Lang], replace: Option<bool>) -> String {
     let effective = effective_langs(menu.langs.as_deref(), enabled);
     let label = langs_label(&effective, enabled);
-    let mut html = String::from("<h3>⚙️ Настройки</h3>");
-    html.push_str("<p>Что бот делает с сообщениями в неверной раскладке.</p>");
+    let mut html = String::from("<h3>Настройки</h3>");
+    html.push_str("<p>Что делать с сообщениями в неверной раскладке.</p>");
     // First row: correction + languages; second row: replacement + stats.
     // All rows are left-aligned, Close is gone.
     let on_label = if menu.enabled {
-        "🔎 Исправление: вкл."
+        "Исправление: вкл."
     } else {
-        "🔎 Исправление: выкл."
+        "Исправление: выкл."
     };
     let on_btn = callback_button(on_label, "s:correction", None);
-    let langs_btn = callback_button(&format!("🎯 Языки: {label}"), "s:langs", None);
+    let langs_btn = callback_button(&format!("Языки: {label}"), "s:langs", None);
     html.push_str(&button_row(&format!("{on_btn}{langs_btn}"), "left"));
-    let stats_btn = callback_button("📊 Статистика", "s:stats", Some("link"));
+    let stats_btn = callback_button("Статистика", "s:stats", Some("link"));
     if let Some(replace) = replace {
         let replace_label = if replace {
-            "✂️ Замена: вкл."
+            "Замена: вкл."
         } else {
-            "✂️ Замена: выкл."
+            "Замена: выкл."
         };
         let replace_btn = callback_button(replace_label, "s:replacement", None);
         html.push_str(&button_row(&format!("{replace_btn}{stats_btn}"), "left"));
@@ -315,7 +315,7 @@ fn root_html(menu: &MenuData, enabled: &[Lang], replace: Option<bool>) -> String
 /// The personal layer acts only for the invoker, in every chat; the chat
 /// layer acts for the whole chat.
 fn correction_html(on: bool, layer: Layer, is_group: bool) -> String {
-    let mut html = String::from("<h3>🔎 Автоматическое исправление раскладки</h3>");
+    let mut html = String::from("<h3>Автоматическое исправление раскладки</h3>");
     html.push_str(
         "<p>Если сообщение набрано в неверной раскладке (например, \
          «z pfvtnbk» вместо «я заметил»), бот определяет язык и \
@@ -351,7 +351,7 @@ fn correction_html(on: bool, layer: Layer, is_group: bool) -> String {
 
 /// "Замена" submenu (groups only): what replacement does and needs.
 fn replacement_html(replace: bool) -> String {
-    let mut html = String::from("<h3>✂️ Замена сообщений</h3>");
+    let mut html = String::from("<h3>Замена сообщений</h3>");
     html.push_str(
         "<p>Вместо отдельного сообщения бот удаляет сообщение с неверной \
          раскладкой и отправляет перевод с именем автора. В чате остаётся \
@@ -382,7 +382,7 @@ fn stats_html(
     last_correction_at: Option<&str>,
     top: &[(String, i64)],
 ) -> String {
-    let mut html = String::from("<h3>📊 Статистика</h3>");
+    let mut html = String::from("<h3>Статистика</h3>");
     html.push_str(&format!("<p>Подсказок всего: <b>{total}</b></p>"));
     if let Some(last) = last_correction_at {
         html.push_str(&format!("<p>Последняя: <b>{}</b></p>", last_seen(last)));
@@ -455,7 +455,7 @@ fn bar(count: i64, max: i64) -> String {
 }
 
 fn langs_html(menu: &MenuData, enabled: &[Lang]) -> String {
-    let mut html = String::from("<h3>🎯 Языки перевода</h3>");
+    let mut html = String::from("<h3>Языки перевода</h3>");
     html.push_str(
         "<p>В какие языки бот переводит. Чем меньше список, тем меньше ложных \
          срабатываний. Если не выбран ни один язык, исправления не срабатывают.</p>",
@@ -491,7 +491,7 @@ fn langs_html(menu: &MenuData, enabled: &[Lang]) -> String {
             .join(", ")
     };
     html.push_str(&button_row(
-        &callback_button(&format!("🚫 Исключения: {blocked_label}"), "s:blocks", None),
+        &callback_button(&format!("Исключения: {blocked_label}"), "s:blocks", None),
         "left",
     ));
     html.push_str(&button_row(
@@ -508,7 +508,7 @@ fn langs_html(menu: &MenuData, enabled: &[Lang]) -> String {
 /// Blocked-languages view: layouts the bot must never correct *from*. Text
 /// typed in them is not treated as a typo, for deliberate language mixing.
 fn blocks_html(blocked: &[Lang], enabled: &[Lang]) -> String {
-    let mut html = String::from("<h3>🚫 Исключения</h3>");
+    let mut html = String::from("<h3>Исключения</h3>");
     html.push_str(
         "<p>Раскладки, с которых бот не переводит никогда: набранное в них \
          не считается опечаткой. Подходит для осознанного смешения языков.</p>",
@@ -734,7 +734,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(format!(
-                    "🔎 Исправление: {}",
+                    "Исправление: {}",
                     if enabled { "вкл." } else { "выкл." }
                 ))
                 .build();
@@ -770,7 +770,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
                 .text(format!(
-                    "✂️ Замена: {}",
+                    "Замена: {}",
                     if replace { "вкл." } else { "выкл." }
                 ))
                 .build();
@@ -908,7 +908,7 @@ pub async fn settings_callback(state: &AppState, q: &frankenstein::types::Callba
             }
             let params = AnswerCallbackQueryParams::builder()
                 .callback_query_id(q.id.clone())
-                .text("⚙️ Закрыто")
+                .text("Закрыто")
                 .build();
             if let Err(e) = state.api.answer_callback_query(&params).await {
                 warn!(error = %e, "answer_callback_query failed");
@@ -946,7 +946,6 @@ fn compute_toggle_lang(
     current: Option<&[Lang]>,
     lang: Lang,
 ) -> (Option<Vec<Lang>>, String) {
-    let code = lang.code();
     // In "all" mode (langs = None) deselecting one language starts the
     // restriction with everything else.
     match current {
@@ -958,7 +957,7 @@ fn compute_toggle_lang(
                     .filter(|l| *l != lang)
                     .collect::<Vec<_>>(),
             ),
-            format!("🎯 {code}: убран"),
+            format!("{}: убран", lang_label(lang)),
         ),
         Some(list) => {
             let mut langs = list.to_vec();
@@ -966,15 +965,18 @@ fn compute_toggle_lang(
                 langs.remove(pos);
                 // An empty selection is a valid state ("переводим никуда"),
                 // matching the Переключить-всё semantics.
-                (Some(langs), format!("🎯 {code}: убран"))
+                (Some(langs), format!("{}: убран", lang_label(lang)))
             } else {
                 langs.push(lang);
                 langs.sort();
                 langs.dedup();
                 if langs.len() == enabled.len() {
-                    (None, format!("🎯 {code}: добавлен, перевод во все"))
+                    (
+                        None,
+                        format!("{}: добавлен, теперь выбраны все", lang_label(lang)),
+                    )
                 } else {
-                    (Some(langs), format!("🎯 {code}: добавлен"))
+                    (Some(langs), format!("{}: добавлен", lang_label(lang)))
                 }
             }
         }
@@ -986,12 +988,12 @@ fn compute_toggle_blocked(current: &[Lang], lang: Lang) -> (Vec<Lang>, String) {
     let mut out = current.to_vec();
     let toast = if let Some(pos) = out.iter().position(|l| *l == lang) {
         out.remove(pos);
-        format!("🚫 {}: разблокирован", lang.code())
+        format!("{}: снова исправляю", lang_label(lang))
     } else {
         out.push(lang);
         out.sort();
         out.dedup();
-        format!("🚫 {}: заблокирован", lang.code())
+        format!("{}: больше не исправляю", lang_label(lang))
     };
     (out, toast)
 }
@@ -1427,10 +1429,10 @@ mod tests {
     fn compute_toggle_blocked_adds_and_removes() {
         let (blocked, toast) = compute_toggle_blocked(&[], Lang::Uk);
         assert_eq!(blocked, vec![Lang::Uk]);
-        assert!(toast.contains("заблокирован"), "{toast}");
+        assert_eq!(toast, "Українська: больше не исправляю");
         let (blocked, toast) = compute_toggle_blocked(&[Lang::Uk, Lang::Ru], Lang::Uk);
         assert_eq!(blocked, vec![Lang::Ru]);
-        assert!(toast.contains("разблокирован"), "{toast}");
+        assert_eq!(toast, "Українська: снова исправляю");
     }
 
     #[test]
