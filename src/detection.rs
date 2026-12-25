@@ -80,6 +80,8 @@ struct PairEval {
     dict_hits: usize,
     best_hit_len: usize,
     real_hits: usize,
+    /// Unchanged words that are real in the target (Latin pairs only).
+    real_kept: usize,
     /// Longest real converted word: micro-tokens ("d", "nn") must not
     /// satisfy the categorical criterion on their own.
     real_len: usize,
@@ -117,6 +119,10 @@ const PRIOR_STEP: f64 = 0.15;
 /// gibberish with a lucky fuzzy score).
 const REAL_WORD_BONUS: f64 = 2.0;
 
+/// How much more likely (nats, about 10 times) a word with a final accent must
+/// be than the same word followed by `;` or `'`.
+const ACCENT_MARGIN: f64 = 2.3;
+
 fn source_prior(active: Lang) -> f64 {
     SOURCE_PRIOR.iter().position(|l| *l == active).unwrap_or(0) as f64 * PRIOR_STEP
 }
@@ -151,6 +157,9 @@ struct Token {
     script: Script,
     /// Token contains digits or several scripts, excluded from scoring.
     neutral: bool,
+    /// Key pressed right after the last letter. Not a part of the token, but
+    /// may turn out to be its last letter ("citt'" is "città").
+    tail: Option<char>,
 }
 
 impl Token {
@@ -269,7 +278,7 @@ impl Engine {
                 // medium dictionary hit (e.g. a Ukrainian cognate inside
                 // correct Russian text) must not outweigh a dozen words
                 // the relayout turns into gibberish.
-                let real_gain = ev.real_hits as i64 - src_real as i64;
+                let real_gain = (ev.real_hits + ev.real_kept) as i64 - src_real as i64;
                 // Hits on two-letter words are weak evidence: they exist in
                 // every dictionary ("го кс" turns into Hebrew "וח רב", and
                 // "го" was already a real word). Without a longer real word,
@@ -338,7 +347,7 @@ impl Engine {
                 let Some(ev) = self.eval_pair(pair, &prepared, &mut memo, fuzzy) else {
                     continue;
                 };
-                let real_gain = ev.real_hits as i64 - src_real as i64;
+                let real_gain = (ev.real_hits + ev.real_kept) as i64 - src_real as i64;
                 let effective =
                     ev.delta - source_prior(pair.active) + REAL_WORD_BONUS * real_gain as f64;
                 if best.is_none_or(|(d, _)| effective > d) {
@@ -406,6 +415,8 @@ impl Engine {
         let mut dict_hits = 0usize;
         let mut best_hit_len = 0usize;
         let mut real_hits = 0usize;
+        let mut real_kept = 0usize;
+        let mut kept_len = 0usize;
         let mut real_len = 0usize;
         let mut converted_total = 0usize;
         let mut converted_real = 0usize;
@@ -425,13 +436,24 @@ impl Engine {
             // NB: the cache key must include the active layout: different
             // active layouts produce different conversions for the same
             // intended language ("nt,y": en->ru gives "тебн", de->ru "тебя").
-            let Some(converted) = Self::convert_token(pair, token) else {
+            let Some(converted) = self.intended_word(pair, token) else {
                 // "скрины геймплея" -> ru->uk must not pass because only
                 // "скрины" changed: "геймплея" stays and is not Ukrainian.
                 let target = *memo
                     .entry((idx, pair.active, pair.intended))
                     .or_insert_with(|| self.score_target(pair.intended, &token.lower, fuzzy));
                 unchanged_all_real &= target.real;
+                // Latin layouts share most keys, so most words of a message
+                // stay as they are. They count as evidence too: words of the
+                // target language support it, foreign ones speak against it.
+                if pair.active.script() == Script::Latin && pair.intended.script() == Script::Latin
+                {
+                    delta += target.logp - prepared.source[i].logp;
+                    if target.real && prepared.source[i].real {
+                        real_kept += 1;
+                        kept_len = kept_len.max(target.len);
+                    }
+                }
                 continue;
             };
             changed_any = true;
@@ -452,14 +474,54 @@ impl Engine {
         }
         let all_real =
             converted_total > 0 && converted_real == converted_total && unchanged_all_real;
+        // A short word is weak evidence on its own, but not among longer words
+        // of the same language: "arrivo pi\\ tardi" is "arrivo più tardi".
+        if all_real {
+            best_hit_len = best_hit_len.max(kept_len);
+        }
         changed_any.then_some(PairEval {
             delta,
             dict_hits,
             best_hit_len,
             real_hits,
+            real_kept,
             real_len,
             all_real,
         })
+    }
+
+    /// The word a token stands for under `pair`; `None` if unchanged.
+    ///
+    /// Words of Latin languages may end with a key that is punctuation on
+    /// another layout: Italian à è ì ò ù live there. Such a key is taken for
+    /// a letter only when that makes a real word.
+    fn intended_word(&self, pair: &PairMap, token: &Token) -> Option<String> {
+        let body = Self::convert_token(pair, token);
+        let Some(tail) = token.tail else {
+            return body;
+        };
+        if pair.intended.script() != Script::Latin {
+            return body;
+        }
+        let Some(letter) = pair.map_char(tail).filter(|c| c.is_alphabetic()) else {
+            return body;
+        };
+        let mut word = body.clone().unwrap_or_else(|| token.lower.clone());
+        word.push(letter);
+        let accented = self.score_target(pair.intended, &word, false);
+        // `;` and `'` also end ordinary words, so there the accented word has
+        // to be much more common than the plain one: "sar'" is "sarà", but
+        // "tirer;" is a French word and not the Italian "tirerò".
+        let ordinary = matches!(tail, ';' | '\'')
+            && Lang::langs_of_script(token.script).into_iter().any(|lang| {
+                let plain = self.score_target(lang, &token.lower, false);
+                plain.dict_hit && plain.logp > accented.logp - ACCENT_MARGIN
+            });
+        if accented.real && !ordinary {
+            Some(word)
+        } else {
+            body
+        }
     }
 
     /// Lowercase conversion of a token under `pair`; `None` if unchanged.
@@ -607,7 +669,13 @@ fn tokenize(text: &str) -> Vec<Token> {
     let mut current = String::new();
     let mut start = None::<usize>;
 
-    fn flush(current: &mut String, tokens: &mut Vec<Token>, start: &mut Option<usize>, end: usize) {
+    fn flush(
+        current: &mut String,
+        tokens: &mut Vec<Token>,
+        start: &mut Option<usize>,
+        end: usize,
+        tail: Option<char>,
+    ) {
         let Some(begin) = start.take() else {
             current.clear();
             return;
@@ -640,6 +708,7 @@ fn tokenize(text: &str) -> Vec<Token> {
                 lower,
                 script,
                 neutral,
+                tail,
             });
         }
     }
@@ -661,9 +730,12 @@ fn tokenize(text: &str) -> Vec<Token> {
             current.push(c);
             continue;
         }
-        flush(&mut current, &mut tokens, &mut start, i);
+        // "cos=0.5" is a formula: the last key of a word ends it.
+        let ends_word = chars.get(i + 1).is_none_or(|n| !n.is_alphanumeric());
+        let tail = (!c.is_whitespace() && ends_word).then_some(c);
+        flush(&mut current, &mut tokens, &mut start, i, tail);
     }
-    flush(&mut current, &mut tokens, &mut start, chars.len());
+    flush(&mut current, &mut tokens, &mut start, chars.len(), None);
     tokens
 }
 
@@ -999,7 +1071,118 @@ mod tests {
         }
     }
 
+    #[test]
+    fn italian_accents_at_the_end_of_words() {
+        for (typed, meant) in [
+            ("citt'", "città"),
+            ("la citt'", "la città"),
+            ("perch{ no", "perché no"),
+            ("non lo so perch{", "non lo so perché"),
+            ("va bene cos=", "va bene così"),
+            ("arrivo pi\\ tardi", "arrivo più tardi"),
+            ("domani andr; al mare", "domani andrò al mare"),
+            ("sar' pi\\ facile", "sarà più facile"),
+        ] {
+            assert_eq!(detect(typed).as_deref(), Some(meant), "{typed}");
+        }
+    }
+
+    #[test]
+    fn unchanged_words_support_a_latin_correction() {
+        assert_eq!(
+            detect("hasta ma;ana por la noche"),
+            Some("hasta mañana por la noche".into())
+        );
+    }
+
     // Negatives.
+
+    #[test]
+    fn punctuation_after_real_words_is_not_an_accent() {
+        for text in [
+            "not far; go on",
+            "il faut tirer; vite",
+            "tirer;",
+            "the old port; then we left",
+            "he said 'met'",
+            "the dogs' food",
+            "l'ho vista, non e' vero",
+            "perche' no",
+            "y = cos=0.5",
+            "das ist schon gut; danke",
+            "c'est bon; merci",
+            "hasta luego; nos vemos",
+            "see arr[ and map{ here",
+        ] {
+            assert_eq!(detect(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn real_sentences_are_not_corrected() {
+        for lang in ALL_LANGS {
+            let t = crate::i18n::texts(lang);
+            for text in [
+                t.intro_tail,
+                t.about_tail,
+                t.welcome,
+                t.welcome_replace,
+                t.enabled_here,
+                t.l_no_text,
+                t.layout_ok,
+                t.replaced,
+                t.cant_delete,
+                t.save_failed,
+                t.logs_unreadable,
+                t.settings_lead,
+                t.correction_private,
+                t.correction_personal,
+                t.replace_text,
+                t.targets_text,
+                t.flipped_none,
+                t.exceptions_text,
+                t.bot_lang_text,
+                t.stats_empty,
+            ] {
+                let text = text.replace('’', "'");
+                for part in text.split(['.', ':']).chain([text.as_str()]) {
+                    assert_eq!(detect(part), None, "{lang}: {part}");
+                }
+            }
+        }
+    }
+
+    /// Frequent words of the Latin languages followed by each key that may be
+    /// an accented letter: which of them get corrected only because of it.
+    #[test]
+    #[ignore = "diagnostics, prints a report"]
+    fn debug_tail_false_positives() {
+        std::thread::scope(|scope| {
+            for lang in [Lang::En, Lang::De, Lang::Fr, Lang::Es, Lang::It] {
+                scope.spawn(move || {
+                    let path = format!("dictionaries/{}.txt", lang.code());
+                    let dict = std::fs::read_to_string(path).unwrap();
+                    let words: Vec<&str> = dict
+                        .lines()
+                        .take(3000)
+                        .filter_map(|l| l.split(' ').next())
+                        .filter(|w| detect(w).is_none())
+                        .collect();
+                    for tail in [";", "'", "=", "[", "\\"] {
+                        let fired: Vec<String> = words
+                            .iter()
+                            .filter_map(|w| detect(&format!("{w}{tail}")))
+                            .collect();
+                        println!(
+                            "{lang} {tail} {} of {}: {fired:?}",
+                            fired.len(),
+                            words.len()
+                        );
+                    }
+                });
+            }
+        });
+    }
 
     #[test]
     fn normal_text_is_untouched() {

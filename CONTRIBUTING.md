@@ -19,7 +19,7 @@ To try your changes, put the token of a test bot into `.env` and start it with `
 ## How detection works
 
 1. **Filters.** Commands, links, mentions, e-mails, code and messages without enough letters are skipped.
-2. **Hypotheses.** Latin, Cyrillic or Hebrew letters tell which layouts could have been active. For each pair "active → intended" the text is moved along the key tables. Every layout is described relative to US QWERTY, so the pairs build themselves, including ru↔uk and us↔de/fr.
+2. **Hypotheses.** Latin, Cyrillic or Hebrew letters tell which layouts could have been active. For each pair "active → intended" the text is moved along the key tables. Every layout is described relative to US QWERTY, so the pairs build themselves, including ru↔uk and us↔de/fr. A punctuation key after a word may be its last letter in a Latin language (`citt'` is `città`): it counts as one when that makes a real word, and for `;` and `'` only when that word is about ten times more common.
 3. **Scoring.** Each hypothesis gets
 
    Δ = Σ [ log P(fixed word | intended language) − log P(typed word | best language of its script) ]

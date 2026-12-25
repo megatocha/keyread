@@ -4,8 +4,8 @@ use crate::layouts::Lang;
 pub static TEXTS: Texts = Texts {
     lang: Lang::It,
     examples: [
+        ("arrivo pi\\ tardi", "arrivo più tardi"),
         ("сшфщ ф егееш", "ciao a tutti"),
-        ("руддщ цщкдв", "hello world"),
     ],
     question: "Hai dimenticato di cambiare il layout della tastiera? Ci penso io.",
     intro_tail: "Mandami un testo così. In un gruppo faccio tutto da solo: aggiungimi e permettimi di eliminare i messaggi.",

@@ -250,6 +250,7 @@ static ES: &[(char, char)] = &[(';', 'ñ'), ('-', '\''), ('/', '-'), ('=', '¡')
 
 // it: Italian QWERTY. Letters match the US layout.
 static IT: &[(char, char)] = &[
+    ('=', 'ì'),
     ('[', 'è'),
     (']', '+'),
     (';', 'ò'),
@@ -257,6 +258,16 @@ static IT: &[(char, char)] = &[
     ('\\', 'ù'),
     ('-', '\''),
     ('/', '-'),
+];
+
+static IT_SHIFTED: &[(char, char)] = &[
+    ('@', '"'),
+    ('#', '£'),
+    ('^', '&'),
+    ('&', '/'),
+    ('*', '('),
+    ('(', ')'),
+    (')', '='),
 ];
 
 // he: Israeli standard (SI 1452).
@@ -347,6 +358,7 @@ impl Layout {
             Lang::Uk => UK_SHIFTED,
             Lang::De => DE_SHIFTED,
             Lang::Fr => FR_SHIFTED,
+            Lang::It => IT_SHIFTED,
             _ => &[],
         };
         let mut from_us: HashMap<char, char> = table.iter().copied().collect();
@@ -359,6 +371,9 @@ impl Layout {
         }
         let mut produces: std::collections::HashSet<char> = from_us.values().copied().collect();
         produces.extend(from_us_shifted.values().copied());
+        if lang == Lang::It {
+            produces.insert('é');
+        }
         Self {
             lang,
             from_us,
@@ -415,6 +430,16 @@ impl PairMap {
             if a != i {
                 map.insert(a, i);
             }
+        }
+        // Italian é is the only shifted letter that isn't the capital of the
+        // unshifted one: Shift+[ types `{` in English, é in Italian.
+        let shifted_bracket = |layout: &Layout| match layout.lang() {
+            Lang::En => '{',
+            Lang::It => 'é',
+            _ => layout.char_for_key('['),
+        };
+        if active.lang() == Lang::It || (active.lang(), intended.lang()) == (Lang::En, Lang::It) {
+            map.insert(shifted_bracket(active), shifted_bracket(intended));
         }
         Self {
             active: active.lang(),
@@ -486,6 +511,16 @@ mod tests {
     fn conv(active: Lang, intended: Lang, text: &str) -> String {
         let pair = PairMap::new(&Layout::new(active), &Layout::new(intended));
         pair.convert_text(text)
+    }
+
+    #[test]
+    fn italian_accented_vowels() {
+        assert_eq!(
+            conv(Lang::En, Lang::It, "citt' pi\\ cos= per; caff[ perch{"),
+            "città più così però caffè perché"
+        );
+        assert_eq!(conv(Lang::It, Lang::En, "è é ì"), "[ { =");
+        assert_eq!(conv(Lang::It, Lang::Ru, "è é"), "х х");
     }
 
     #[test]
