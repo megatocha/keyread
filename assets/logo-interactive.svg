@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="keyread-logo" width="256" height="256" viewBox="33 33 190 190" role="img" aria-label="keyread">
+  <!-- Для вставки прямо в HTML: внутри <img> браузер не передаёт картинке мышь.
+       Наведение: клавиша приподнимается, правая часть K тянется к стойке и отпускает.
+       Нажатие: верх утапливается в грань, K становится Л, на отпускании возвращается. -->
+  <style>
+    .keyread-logo { cursor: pointer; overflow: visible; touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; }
+    .keyread-logo .hit { fill: transparent; }
+    .keyread-logo .face { transition: transform .5s cubic-bezier(.3, 1.6, .4, 1); }
+    .keyread-logo .stem { transform-origin: 94.5px 125px; transition: transform .35s cubic-bezier(.3, 1.4, .4, 1), opacity .15s; }
+    .keyread-logo .leg { stroke-dasharray: 57 200; transition: transform .45s cubic-bezier(.3, 1.3, .4, 1), stroke-dasharray .35s cubic-bezier(.3, 0, .2, 1); }
+    .keyread-logo .up { transform: translate(122.9px, 125px) rotate(-47.4deg); }
+    .keyread-logo .down { transform: translate(122.9px, 125px) rotate(47.4deg); }
+    @media (hover: hover) {
+      .keyread-logo:hover .face { transform: translateY(-6px); }
+      .keyread-logo:hover .arm { animation: keyread-nudge .6s cubic-bezier(.4, 0, .2, 1); }
+    }
+    .keyread-logo:active .face { transform: translateY(11px); transition-duration: .12s; transition-timing-function: cubic-bezier(.2, 0, .2, 1); }
+    .keyread-logo:active .stem { transform: scaleY(0); opacity: 0; transition: transform .18s cubic-bezier(.4, 0, 1, 1), opacity .1s .1s; }
+    .keyread-logo:active .arm { animation: none; }
+    .keyread-logo:active .leg { stroke-dasharray: 92 200; transition-duration: .3s, .3s; }
+    .keyread-logo:active .up { transform: translate(128px, 83px) rotate(65.7deg); }
+    .keyread-logo:active .down { transform: translate(128px, 83px) rotate(114.3deg); }
+    @keyframes keyread-nudge { 40% { transform: translateX(-4px); } 75% { transform: translateX(2px); } }
+    @media (prefers-reduced-motion: reduce) {
+      .keyread-logo * { transition-duration: .01s !important; animation: none !important; }
+    }
+  </style>
+  <rect class="hit" x="33" y="33" width="190" height="190"/>
+  <path d="M48 112V173a42 42 0 0 0 42 42h76a42 42 0 0 0 42-42V112z" fill="#0b6650"/>
+  <g class="face">
+    <rect x="48" y="49" width="160" height="152" rx="42" fill="#12a37f"/>
+    <g fill="none" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+      <path class="stem" d="M94.5 83V167" stroke="#fff"/>
+      <g class="arm" stroke="#0f3b2e">
+        <path class="leg up" d="M0 0H92"/>
+        <path class="leg down" d="M0 0H92"/>
+      </g>
+    </g>
+  </g>
+</svg>
